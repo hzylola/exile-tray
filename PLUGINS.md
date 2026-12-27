@@ -1,6 +1,6 @@
 # Exile Tray plugins
 
-This guide is for a person or an AI coding assistant adding a plugin to Exile Tray 0.4.3.
+This guide is for a person or an AI coding assistant adding a plugin to Exile Tray 0.4.4.
 
 Exile Tray is a small host. Features live in plugins. A plugin can be added, enabled, disabled, or removed without changing the other plugins.
 
@@ -115,7 +115,7 @@ An ES module entry is also accepted if the plugin folder contains `package.json`
 
 `host.ocr.readText(imagePath)` reads text from an image file with the bundled OCR program.
 
-`host.overlay.showBadges(capture, badges, status)` draws click-through badges on the captured window rectangle. Each badge uses `x` and `y` from 0 to 1, plus `priceText` and optional `detail`.
+`host.overlay.showBadges(capture, badges, status)` draws click-through badges on the captured window rectangle. Each badge uses `x` and `y` from 0 to 1, plus `priceText` and optional `detail`. A range badge also carries `low` and `high`, each with `text` and `tier`.
 
 `host.overlay.showStatus(message)` shows a short overlay message.
 

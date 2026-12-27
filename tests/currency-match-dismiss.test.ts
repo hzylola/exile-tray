@@ -44,11 +44,25 @@ describe("display currency tiers", () => {
     expect(formatDisplay({ divine: 1, exalted: 12, chaos: 150 }, "ecd", poe1).tier).toBe("divine");
   });
 
-  it("styles a price range from the upper end", () => {
-    const match = matchPriceName("Uncut Spirit Gem", fixture.lines);
-    const formatted = formatMatchedPrice(match, 1, "ecd", ratesFromLines(fixture.lines));
-    expect(formatted?.detail).toBe("level not shown");
-    expect(formatted?.tier === "exalted" || formatted?.tier === "chaos" || formatted?.tier === "divine").toBe(true);
+  it("formats each range end in its own currency and keeps priceText for logging", () => {
+    const lines = [
+      { ...fixture.lines[0], name: "Uncut Spirit Gem (Level 4)", kind: "exchange" as const, divineValue: 0.01, exaltedValue: 1, chaosValue: 0.2 },
+      { ...fixture.lines[0], name: "Uncut Spirit Gem (Level 20)", kind: "exchange" as const, divineValue: 3.3, exaltedValue: 1221, chaosValue: 77.55 },
+    ];
+    const match = matchPriceName("Uncut Spirit Gem", lines);
+    const formatted = formatMatchedPrice(match, 1, "ecd", poe2);
+    expect(formatted?.detail).toBeNull();
+    expect(formatted?.low).toEqual({ text: "1 ex", tier: "exalted" });
+    expect(formatted?.high).toEqual({ text: "3.3 div", tier: "divine" });
+    expect(formatted?.text).toBe("1 ex – 3.3 div");
+    const divine = formatMatchedPrice(match, 1, "divine", poe2);
+    expect(divine?.low?.text).toMatch(/div$/);
+    expect(divine?.high?.text).toMatch(/div$/);
+    expect(divine?.low?.tier).toBe("plain");
+    expect(divine?.high?.tier).toBe("plain");
+    const chaos = formatMatchedPrice(match, 1, "chaos", poe2);
+    expect(chaos?.low?.text).toMatch(/chaos$/);
+    expect(chaos?.high?.text).toMatch(/chaos$/);
   });
 
   it("migrates the old auto default once and keeps an explicit currency", () => {

@@ -8,7 +8,7 @@ html, body {
   font-family: "Segoe UI", sans-serif;
 }
 #layer { position: relative; width: 100%; height: 100%; }
-.badge, .pill {
+.badge, .pill, .gamble {
   position: absolute;
   background: rgba(18, 14, 10, 0.88);
   color: #f6e7c8;
@@ -20,6 +20,25 @@ html, body {
   white-space: nowrap;
   transform: translateY(-50%);
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
+}
+.gamble {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 2px solid #b04cff;
+  border-radius: 9px;
+  padding: 3px 5px;
+  background: rgba(40, 14, 60, 0.75);
+  box-shadow: 0 0 6px rgba(176, 76, 255, 0.6);
+}
+.gamble .badge {
+  position: static;
+  transform: none;
+  box-shadow: none;
+}
+.dash {
+  color: #d9a8ff;
+  font-size: 13px;
 }
 .badge small {
   display: block;

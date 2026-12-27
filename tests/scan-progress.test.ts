@@ -51,5 +51,11 @@ describe("scan progress", () => {
     expect(main).toContain("Scanning");
     expect(renderer).toContain("Scanning…");
     expect(renderer).toContain("placeholder");
+    expect(renderer).toContain("gamble");
+    expect(renderer).toContain("badge.low && badge.high");
+    const css = readFileSync(join(__dirname, "../src/renderer/overlay.css"), "utf8");
+    expect(css).toContain("#b04cff");
+    expect(main).toContain("progress.badge.low");
+    expect(overlay).toContain("low: badge.low");
   });
 });

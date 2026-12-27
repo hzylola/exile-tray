@@ -55,6 +55,8 @@ export interface OverlayBadge {
   priceText: string;
   detail?: string | null;
   tier?: string | null;
+  low?: { text: string; tier: string } | null;
+  high?: { text: string; tier: string } | null;
 }
 
 export interface PluginHost {

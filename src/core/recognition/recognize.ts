@@ -12,7 +12,7 @@ export async function recognizeRewardImage(
     const scan = await scanRuneshapeImage(bytes, { prices });
     const items = scan.badges.map((badge) => ({
       label: badge.quantity > 1 ? `${badge.quantity}× ${badge.name}` : badge.name,
-      confidence: badge.detail === "level not shown" ? ("range" as const) : ("sure" as const),
+      confidence: badge.low && badge.high ? ("range" as const) : ("sure" as const),
       priceText: badge.detail ? `${badge.priceText} (${badge.detail})` : badge.priceText,
       box: badge.box,
     }));

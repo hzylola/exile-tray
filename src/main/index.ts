@@ -67,7 +67,7 @@ const CAPTURE_SETTLE_MS = 80;
 let scanEpoch = 0;
 let activeCapture: { x: number; y: number; width: number; height: number; path?: string; title?: string } | null = null;
 let progressImage = { width: 1, height: 1 };
-let progressSlots: Array<{ x: number; y: number; priceText: string; detail?: string | null; tier?: string | null; placeholder?: boolean } | null> = [];
+let progressSlots: Array<{ x: number; y: number; priceText: string; detail?: string | null; tier?: string | null; placeholder?: boolean; low?: { text: string; tier: string } | null; high?: { text: string; tier: string } | null } | null> = [];
 let escapeTimer: NodeJS.Timeout | null = null;
 let windowsHost: WindowsHost | null = null;
 let clickDismiss: ClickDismissState = { ignoreHeld: false };
@@ -612,6 +612,8 @@ function applyScanProgress(progress: ScanProgress): void {
         priceText: progress.badge.priceText,
         detail: progress.badge.detail,
         tier: progress.badge.tier,
+        low: progress.badge.low,
+        high: progress.badge.high,
       }
       : null;
     progressSlots[progress.index] = anchor;

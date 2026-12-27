@@ -1,7 +1,7 @@
 import { DisplayCurrency } from "../prices/displayCurrency.js";
 import { PriceLine } from "../prices/types.js";
 import { cropRaster, decodeImage, prepareDarkOcrImage, prepareOcrImage, Raster, Rect } from "./image.js";
-import { formatMatchedPrice, matchPriceName, ratesForLines } from "./matchPrice.js";
+import { formatMatchedPrice, matchPriceName, PriceEnd, ratesForLines } from "./matchPrice.js";
 import { createOcrPool, createTesseractEngine, OcrEngine } from "./ocr.js";
 import { detectRuneshapePanelDetailed, expectedPanelRect, findRewardBands, PanelDetection } from "./panel.js";
 import { headerLooksLikeRuneshape, parseRewardLine } from "./parseReward.js";
@@ -12,6 +12,8 @@ export interface ScanBadge {
   priceText: string;
   detail: string | null;
   tier: "plain" | "exalted" | "chaos" | "divine";
+  low: PriceEnd | null;
+  high: PriceEnd | null;
   box: Rect;
   anchor: { x: number; y: number };
 }
@@ -221,14 +223,14 @@ function priceRewardRow(
     row.detail = formatted.detail;
     return {
       row,
-      badge: makeBadge(row.matchedName ?? parsed.name, parsed.quantity, formatted.text, formatted.detail, formatted.tier, band, detection, image),
+      badge: makeBadge(row.matchedName ?? parsed.name, parsed.quantity, formatted.text, formatted.detail, formatted.tier, formatted.low, formatted.high, band, detection, image),
     };
   }
   row.unpricedReason = match.kind === "none" ? "no price match" : "no usable price";
   row.priceText = "?";
   return {
     row,
-    badge: makeBadge(parsed.name, parsed.quantity, "?", row.unpricedReason, "plain", band, detection, image),
+    badge: makeBadge(parsed.name, parsed.quantity, "?", row.unpricedReason, "plain", null, null, band, detection, image),
   };
 }
 
@@ -244,6 +246,8 @@ function makeBadge(
   priceText: string,
   detail: string | null,
   tier: ScanBadge["tier"],
+  low: PriceEnd | null,
+  high: PriceEnd | null,
   band: { box: Rect; textBox: Rect },
   detection: PanelDetection,
   image: Raster,
@@ -254,6 +258,8 @@ function makeBadge(
     priceText,
     detail,
     tier,
+    low,
+    high,
     box: band.box,
     anchor: {
       x: detection.panel.x + detection.panel.width + Math.round(image.height * 0.012),

@@ -176,10 +176,17 @@ function levenshtein(a: string, b: string): number {
   return prev[b.length];
 }
 
+export interface PriceEnd {
+  text: string;
+  tier: PriceTier;
+}
+
 export interface FormattedPrice {
   text: string;
   detail: string | null;
   tier: PriceTier;
+  low: PriceEnd | null;
+  high: PriceEnd | null;
 }
 
 export function formatMatchedPrice(
@@ -194,25 +201,25 @@ export function formatMatchedPrice(
     const values = match.lines
       .map((line) => unitValues(line))
       .filter((value): value is UnitValues => value != null);
-    if (!values.length) return { text: "?", detail: "level varies", tier: "plain" };
+    if (!values.length) return { text: "?", detail: null, tier: "plain", low: null, high: null };
     const totals = values.map((value) => scale(value, quantity));
     const low = totals.reduce((best, value) => (compareValue(value, currency) < compareValue(best, currency) ? value : best));
     const high = totals.reduce((best, value) => (compareValue(value, currency) > compareValue(best, currency) ? value : best));
-    const highText = formatDisplay(high, currency, resolvedRates);
-    let lowText = currency === "ecd" ? formatDisplay(low, unitCurrency(highText.tier), resolvedRates) : formatDisplay(low, currency, resolvedRates);
-    // A divine high end can round a tiny low end to "0.00 div". Show that low end in its own tier.
-    if (currency === "ecd" && /^0(?:\.0+)?\s/.test(lowText.text) && compareValue(low, currency) > 0) {
-      lowText = formatDisplay(low, "ecd", resolvedRates);
-    }
+    // Each end uses its own natural tier in the default display. A single-currency
+    // mode keeps both ends in that currency.
+    const lowEnd = formatDisplay(low, currency, resolvedRates);
+    const highEnd = formatDisplay(high, currency, resolvedRates);
     return {
-      text: `${lowText.text} – ${highText.text}`,
-      detail: "level not shown",
-      tier: highText.tier,
+      text: `${lowEnd.text} – ${highEnd.text}`,
+      detail: null,
+      tier: highEnd.tier,
+      low: lowEnd,
+      high: highEnd,
     };
   }
   if (!match.line) return null;
   const unit = unitValues(match.line);
-  if (!unit) return { text: "?", detail: null, tier: "plain" };
+  if (!unit) return { text: "?", detail: null, tier: "plain", low: null, high: null };
   const total = scale(unit, quantity);
   const formatted = formatDisplay(total, currency, resolvedRates);
   const unitText = formatDisplay(unit, currency === "ecd" ? unitCurrency(formatted.tier) : currency, resolvedRates);
@@ -220,6 +227,8 @@ export function formatMatchedPrice(
     text: formatted.text,
     detail: quantity > 1 ? `${quantity}× ${unitText.text}` : null,
     tier: formatted.tier,
+    low: null,
+    high: null,
   };
 }
 
