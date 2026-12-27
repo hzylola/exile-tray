@@ -1,8 +1,8 @@
 import { DisplayCurrency } from "../prices/displayCurrency.js";
 import { PriceLine } from "../prices/types.js";
 import { cropRaster, decodeImage, prepareDarkOcrImage, prepareOcrImage, Raster, Rect } from "./image.js";
-import { formatMatchedPrice, matchPriceName } from "./matchPrice.js";
-import { createTesseractEngine, OcrEngine } from "./ocr.js";
+import { formatMatchedPrice, matchPriceName, ratesForLines } from "./matchPrice.js";
+import { createOcrPool, createTesseractEngine, OcrEngine } from "./ocr.js";
 import { detectRuneshapePanelDetailed, expectedPanelRect, findRewardBands, PanelDetection } from "./panel.js";
 import { headerLooksLikeRuneshape, parseRewardLine } from "./parseReward.js";
 
@@ -11,6 +11,7 @@ export interface ScanBadge {
   quantity: number;
   priceText: string;
   detail: string | null;
+  tier: "plain" | "exalted" | "chaos" | "divine";
   box: Rect;
   anchor: { x: number; y: number };
 }
@@ -24,8 +25,18 @@ export interface ScanRow {
   matchedName: string | null;
   priceText: string | null;
   detail: string | null;
+  unpricedReason: string | null;
   box: Rect;
   textBox: Rect;
+}
+
+export interface ScanTimings {
+  decodeMs: number;
+  detectMs: number;
+  headerMs: number;
+  rowOcrMs: number;
+  matchMs: number;
+  totalMs: number;
 }
 
 export interface ScanResult {
@@ -41,12 +52,34 @@ export interface ScanResult {
   imageHeight: number;
   failureStage: string | null;
   detectionMethod: string | null;
+  timings: ScanTimings;
 }
+
+export interface ScanRowAnchor {
+  index: number;
+  x: number;
+  y: number;
+}
+
+export type ScanProgress =
+  | {
+    type: "rows";
+    imageWidth: number;
+    imageHeight: number;
+    anchors: ScanRowAnchor[];
+  }
+  | {
+    type: "row";
+    index: number;
+    row: ScanRow;
+    badge: ScanBadge | null;
+  };
 
 export interface ScanOptions {
   prices: PriceLine[];
   ocr?: OcrEngine;
   displayCurrency?: DisplayCurrency;
+  onProgress?: (progress: ScanProgress) => void;
 }
 
 /**
@@ -55,74 +88,82 @@ export interface ScanOptions {
  */
 export async function scanRuneshapeImage(bytes: Buffer, options: ScanOptions): Promise<ScanResult> {
   const started = Date.now();
+  const decodeStarted = Date.now();
   const image = decodeImage(bytes);
-  const ocr = options.ocr ?? createTesseractEngine();
+  const decodeMs = Date.now() - decodeStarted;
+  const ocr = options.ocr ?? createOcrPool(3, createTesseractEngine());
+  const detectStarted = Date.now();
   const detected = detectRuneshapePanelDetailed(image);
   let detection = detected.detection;
   let failureStage = detected.detection ? null : detected.stage;
+  let headerText = "";
+  let headerMs = 0;
   if (detection?.method === "expected") {
-    const headerText = await readHeader(ocr, image, detection.header);
+    const headerStarted = Date.now();
+    headerText = await readHeader(ocr, image, detection.header);
+    headerMs += Date.now() - headerStarted;
     if (!headerLooksLikeRuneshape(headerText)) {
       detection = null;
       failureStage = "expected-header";
     }
   }
   if (!detection) {
+    const headerStarted = Date.now();
     const fallback = await detectByHeaderOcr(image, ocr);
+    headerMs += Date.now() - headerStarted;
     if (fallback) detection = fallback;
   }
+  const detectMs = Date.now() - detectStarted - headerMs;
   if (!detection) {
-    return emptyResult(image, started, "Runeshape panel not found", failureStage ?? "not-found");
+    return emptyResult(image, started, "Runeshape panel not found", failureStage ?? "not-found", {
+      decodeMs,
+      detectMs,
+      headerMs,
+      rowOcrMs: 0,
+      matchMs: 0,
+      totalMs: Date.now() - started,
+    });
   }
 
-  const headerText = await readHeader(ocr, image, detection.header);
-  const headerVerified = headerLooksLikeRuneshape(headerText) || detection.headerScore >= 0.28;
+  // Geometry already located the panel from contrast. Header OCR is only needed
+  // when the expected layout was used as a fallback.
+  const headerVerified = detection.method === "geometry"
+    ? detection.headerScore >= 0.28
+    : headerLooksLikeRuneshape(headerText) || detection.headerScore >= 0.28;
 
-  const rows: ScanRow[] = [];
+  const rates = ratesForLines(options.prices);
+  const currency = options.displayCurrency ?? "ecd";
+  options.onProgress?.({
+    type: "rows",
+    imageWidth: image.width,
+    imageHeight: image.height,
+    anchors: detection.rows.map((band, index) => ({
+      index,
+      x: detection.panel.x + detection.panel.width + Math.round(image.height * 0.012),
+      y: band.textBox.y + Math.round(band.textBox.height / 2),
+    })),
+  });
+
+  const rows: ScanRow[] = new Array(detection.rows.length);
   const badges: ScanBadge[] = [];
-
-  for (const band of detection.rows) {
+  const rowStarted = Date.now();
+  let matchMs = 0;
+  await Promise.all(detection.rows.map(async (band, index) => {
     const raw = await readRewardText(ocr, image, band.textBox, options.prices);
-    const parsed = parseRewardLine(raw);
-    const row: ScanRow = {
-      raw,
-      cleaned: parsed.cleaned,
-      quantity: parsed.quantity,
-      name: parsed.name,
-      tradeable: parsed.tradeable,
-      matchedName: null,
-      priceText: null,
-      detail: null,
-      box: band.box,
-      textBox: band.textBox,
-    };
-
-    if (parsed.tradeable) {
-      const match = matchPriceName(parsed.name, options.prices);
-      const formatted = formatMatchedPrice(match, parsed.quantity, options.displayCurrency ?? "auto");
-      if (formatted && match.kind !== "none") {
-        row.matchedName = match.line?.name ?? (match.kind === "range" ? "Uncut Spirit Gem" : null);
-        row.priceText = formatted.text;
-        row.detail = formatted.detail;
-        badges.push({
-          name: row.matchedName ?? parsed.name,
-          quantity: parsed.quantity,
-          priceText: formatted.text,
-          detail: formatted.detail,
-          box: band.box,
-          anchor: {
-            x: detection.panel.x + detection.panel.width + Math.round(image.height * 0.012),
-            y: band.textBox.y + Math.round(band.textBox.height / 2),
-          },
-        });
-      }
-    }
-    rows.push(row);
-  }
+    const matchStarted = Date.now();
+    const pricedRow = priceRewardRow(raw, band, detection, image, options.prices, currency, rates);
+    matchMs += Date.now() - matchStarted;
+    rows[index] = pricedRow.row;
+    if (pricedRow.badge) badges.push(pricedRow.badge);
+    options.onProgress?.({ type: "row", index, row: pricedRow.row, badge: pricedRow.badge });
+  }));
+  const rowOcrMs = Date.now() - rowStarted - matchMs;
+  badges.sort((left, right) => left.anchor.y - right.anchor.y);
+  const priced = badges.filter((badge) => badge.priceText !== "?").length;
 
   return {
     found: true,
-    status: badges.length ? null : "No priced rewards on this panel",
+    status: priced ? null : "No priced rewards on this panel",
     headerText,
     headerVerified,
     panel: detection.panel,
@@ -133,11 +174,92 @@ export async function scanRuneshapeImage(bytes: Buffer, options: ScanOptions): P
     imageHeight: image.height,
     failureStage: null,
     detectionMethod: detection.method,
+    timings: {
+      decodeMs,
+      detectMs,
+      headerMs,
+      rowOcrMs,
+      matchMs,
+      totalMs: Date.now() - started,
+    },
   };
 }
 
 export function scanUsesNetwork(): false {
   return false;
+}
+
+function priceRewardRow(
+  raw: string,
+  band: { box: Rect; textBox: Rect },
+  detection: PanelDetection,
+  image: Raster,
+  prices: PriceLine[],
+  currency: DisplayCurrency,
+  rates: ReturnType<typeof ratesForLines>,
+): { row: ScanRow; badge: ScanBadge | null } {
+  const parsed = parseRewardLine(raw);
+  const row: ScanRow = {
+    raw,
+    cleaned: parsed.cleaned,
+    quantity: parsed.quantity,
+    name: parsed.name,
+    tradeable: parsed.tradeable,
+    matchedName: null,
+    priceText: null,
+    detail: null,
+    unpricedReason: null,
+    box: band.box,
+    textBox: band.textBox,
+  };
+  if (!parsed.tradeable) return { row, badge: null };
+  const match = matchPriceName(parsed.name, prices);
+  const formatted = formatMatchedPrice(match, parsed.quantity, currency, rates);
+  if (formatted && match.kind !== "none") {
+    row.matchedName = match.line?.name ?? (match.kind === "range" ? rangeBaseName(match.lines) : null);
+    row.priceText = formatted.text;
+    row.detail = formatted.detail;
+    return {
+      row,
+      badge: makeBadge(row.matchedName ?? parsed.name, parsed.quantity, formatted.text, formatted.detail, formatted.tier, band, detection, image),
+    };
+  }
+  row.unpricedReason = match.kind === "none" ? "no price match" : "no usable price";
+  row.priceText = "?";
+  return {
+    row,
+    badge: makeBadge(parsed.name, parsed.quantity, "?", row.unpricedReason, "plain", band, detection, image),
+  };
+}
+
+function rangeBaseName(lines: PriceLine[]): string | null {
+  const name = lines[0]?.name;
+  if (!name) return null;
+  return name.replace(/\s*\(level\s*\d+\)\s*$/i, "").trim() || name;
+}
+
+function makeBadge(
+  name: string,
+  quantity: number,
+  priceText: string,
+  detail: string | null,
+  tier: ScanBadge["tier"],
+  band: { box: Rect; textBox: Rect },
+  detection: PanelDetection,
+  image: Raster,
+): ScanBadge {
+  return {
+    name,
+    quantity,
+    priceText,
+    detail,
+    tier,
+    box: band.box,
+    anchor: {
+      x: detection.panel.x + detection.panel.width + Math.round(image.height * 0.012),
+      y: band.textBox.y + Math.round(band.textBox.height / 2),
+    },
+  };
 }
 
 async function readRewardText(
@@ -156,20 +278,17 @@ async function readRewardText(
     return rewardTextIsComplete(text, prices) ? text : null;
   };
 
-  // Dark home captures lose the reward line in the fixed contrast stretch.
-  // Read the padded crop directly first, then fall back to the earlier office path.
+  // The plain padded crop is the reliable read on both dark home captures and
+  // bright office captures. Contrast stretching can turn "2x" into "22x01".
+  const direct = await consider(padded, false, false);
+  if (direct) return direct;
   if (cropMedian(crop) < 150) {
-    const direct = await consider(padded, false, false);
-    if (direct) return direct;
     const stretched = await consider(padded, false, true);
     if (stretched) return stretched;
   }
 
   const prepared = await consider(crop, true, false);
   if (prepared) return prepared;
-  // A taller crop keeps the quantity digit when the capture was resized.
-  const paddedPlain = await consider(padded, false, false);
-  if (paddedPlain) return paddedPlain;
   const mildText = (await ocr.recognize(prepareOcrImage(crop, 84), "7")).replace(/\s+/g, " ").trim();
   if (mildText) seen.push(mildText);
   if (rewardTextIsComplete(mildText, prices)) return mildText;
@@ -206,8 +325,10 @@ function rewardTextIsComplete(raw: string, prices: PriceLine[]): boolean {
   if (!rewardTextIsUseful(raw, prices)) return false;
   const parsed = parseRewardLine(raw);
   if (!parsed.tradeable) return true;
-  if (/uncut spirit/i.test(parsed.name)) return true;
-  return /(?:^|[^A-Za-z0-9])(?:[0-9]{1,2}|[Il])\s*[xX×]/.test(raw);
+  if (/\buncut (skill|support|spirit) gem\b/i.test(parsed.name)) return true;
+  if (/\(level\s*\d+\)/i.test(parsed.name)) return true;
+  // "22x01" is a broken read, not a quantity. The marker must be followed by a name.
+  return /(?:^|[^A-Za-z0-9])(?:[0-9]{1,2}|[Il])\s*[xX×][\s.]*[A-Za-z]/.test(raw);
 }
 
 async function readHeader(ocr: OcrEngine, image: Raster, header: Rect): Promise<string> {
@@ -240,7 +361,7 @@ async function detectByHeaderOcr(image: Raster, ocr: OcrEngine): Promise<PanelDe
   return { panel, header, rows, headerScore: 0.3, method: "expected" };
 }
 
-function emptyResult(image: Raster, started: number, status: string, failureStage: string): ScanResult {
+function emptyResult(image: Raster, started: number, status: string, failureStage: string, timings: ScanTimings): ScanResult {
   return {
     found: false,
     status,
@@ -254,6 +375,7 @@ function emptyResult(image: Raster, started: number, status: string, failureStag
     imageHeight: image.height,
     failureStage,
     detectionMethod: null,
+    timings,
   };
 }
 

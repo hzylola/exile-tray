@@ -112,6 +112,22 @@ describe("plugin catalog", () => {
     expect(installBundledPlugin(bundled, pluginsDir, "z-trade-expedition")).toBe(true);
     expect(installBundledPlugin(bundled, pluginsDir, "z-trade-expedition")).toBe(false);
   });
+
+  it("replaces an installed default plugin when the bundled version is newer", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "exile-bundled-upgrade-"));
+    const bundled = join(dir, "bundled", "z-trade-expedition");
+    const pluginsDir = join(dir, "plugins");
+    const installed = join(pluginsDir, "z-trade-expedition");
+    await mkdir(bundled, { recursive: true });
+    await mkdir(installed, { recursive: true });
+    await writeFile(join(installed, "plugin.json"), JSON.stringify({ id: "z-trade-expedition", version: "0.4.2" }));
+    await writeFile(join(installed, "marker.txt"), "old");
+    await writeFile(join(bundled, "plugin.json"), JSON.stringify({ id: "z-trade-expedition", version: "0.4.3" }));
+    await writeFile(join(bundled, "marker.txt"), "new");
+    expect(installBundledPlugin(join(dir, "bundled"), pluginsDir, "z-trade-expedition")).toBe(true);
+    expect(await readFile(join(installed, "marker.txt"), "utf8")).toBe("new");
+    expect(installBundledPlugin(join(dir, "bundled"), pluginsDir, "z-trade-expedition")).toBe(false);
+  });
 });
 
 describe("offline catalog", () => {

@@ -56,8 +56,10 @@ describe("hotkey policy", () => {
     expect(main).toContain("probeHotkeyAvailability");
     expect(main).toContain("could not be registered");
     const renderer = readFileSync(new URL("../src/renderer/app.js", import.meta.url), "utf8");
-    expect(renderer).toContain("hotkeyRecording || !shouldRenderOptionsForm");
+    expect(renderer).toContain("if (!force && root.querySelector(\"#hotkey-card\"))");
+    expect(renderer).toContain("syncOptionsForm");
     expect(renderer).toContain('from "./hotkey.js"');
+    expect(renderer).toContain('from "./prices/displayCurrency.js"');
     expect(renderer).not.toContain("../core/hotkey.js");
   });
 

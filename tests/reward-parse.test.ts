@@ -18,6 +18,9 @@ describe("reward line parsing", () => {
     expect(parseRewardLine("3x Greater Exalted Orb")).toMatchObject({ quantity: 3, name: "Greater Exalted Orb" });
     expect(parseRewardLine("2x0rb of Transmutation")).toMatchObject({ quantity: 2, name: "Orb of Transmutation" });
     expect(parseRewardLine("2x.Glassblower's Bauble")).toMatchObject({ quantity: 2, name: "Glassblower's Bauble" });
+    expect(parseRewardLine("1x Uncut Skill Gem (Level 20)")).toMatchObject({ quantity: 1, name: "Uncut Skill Gem (Level 20)" });
+    expect(parseRewardLine("xx Thaumaturgic Flux (Level 20)")).toMatchObject({ quantity: 1, name: "Thaumaturgic Flux (Level 20)" });
+    expect(parseRewardLine("i, Uncut Skill Gem")).toMatchObject({ quantity: 1, name: "Uncut Skill Gem" });
   });
 
   it("skips non-tradeable Runeshape lines", () => {
@@ -26,6 +29,7 @@ describe("reward line parsing", () => {
       "Support: Concussive Runes",
       "Skill: Repulsion",
       "Verisium Pile",
+      "Unique Jewellery",
     ]) {
       expect(parseRewardLine(line).tradeable).toBe(false);
     }
@@ -39,6 +43,18 @@ describe("reward line parsing", () => {
     const spirit = matchPriceName("Uncut Spirit Gem", fixture.lines);
     expect(spirit.kind).toBe("range");
     expect(spirit.lines.length).toBeGreaterThan(3);
+    const skill = matchPriceName("Uncut Skill Gem", fixture.lines);
+    expect(skill.kind).toBe("range");
+    expect(matchPriceName("Uncut Skill Gem (Level 20)", fixture.lines).line?.name).toBe("Uncut Skill Gem (Level 20)");
+    expect(matchPriceName("Uncut Spirit Gem (Level 20)", fixture.lines).line?.name).toBe("Uncut Spirit Gem (Level 20)");
+    expect(matchPriceName("Uncut Spirit Gem (Level 20)", fixture.lines).kind).toBe("exact");
+    const supportLines = [1, 2, 3].map((level) => ({
+      ...fixture.lines[0],
+      name: `Uncut Support Gem (Level ${level})`,
+      kind: "exchange" as const,
+    }));
+    expect(matchPriceName("Uncut Support Gem", supportLines).kind).toBe("range");
+    expect(matchPriceName("Uncut Support Gem (Level 2)", supportLines).line?.name).toBe("Uncut Support Gem (Level 2)");
   });
 
   it("multiplies the unit price by quantity", () => {

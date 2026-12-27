@@ -4,10 +4,10 @@ This product isn't affiliated with or endorsed by Grinding Gear Games in any way
 
 Do these on the Windows 11 computer where you play. The earlier tests were done on another computer, so these steps still need a real check.
 
-1. Install Exile Tray 0.4.2 from the GitHub Release, using either the Setup exe or the portable exe. One Exile Tray icon should appear near the clock. Awakened PoE Trade and Exiled Exchange 2 will still show their own icons if those apps are running.
+1. Install Exile Tray 0.4.3 from the GitHub Release, using either the Setup exe or the portable exe. One Exile Tray icon should appear near the clock. Awakened PoE Trade and Exiled Exchange 2 will still show their own icons if those apps are running.
 2. Right-click the Exile Tray icon. Confirm the menu has Awakened PoE Trade (PoE 1), Exiled Exchange 2 (PoE 2), Z Trade, Update from poe.ninja, Check for updates, Options, and Quit.
 3. Open Options from that menu. The scan hotkey should be the first setting. Click it, press the new key or combination, and confirm Options says Saved. A function key such as F6 is allowed. A letter alone is rejected. Restart Exile Tray and confirm the new hotkey is still shown.
-4. In Options, choose a league for each game if the league lists have loaded, and choose the currency used to display prices.
+4. In Options, open Currency used to display prices and choose a value. The list should stay open while the window refreshes. Save, restart Exile Tray, and confirm the choice is still selected. The default is Exalted + Chaos + Divine.
 5. If Awakened PoE Trade or Exiled Exchange 2 is missing, click **Download official installer**. Wait until the download finishes. Then click **Run installer** and finish the installer's own windows. Do not use a portable copy of those checkers.
 6. Start Path of Exile. Awakened PoE Trade should open by itself if it was not already open. Close the game. The checker should stay open. Start the game again and confirm the checker still works.
 7. Close Path of Exile and start Path of Exile 2. Exiled Exchange 2 should open. Awakened PoE Trade may stay open in the background. That is expected.
@@ -15,7 +15,7 @@ Do these on the Windows 11 computer where you play. The earlier tests were done 
 9. With a checker running, use its Exile Tray submenu. Settings/League should show the same reminder as the official tray. Open config folder should open that app's settings folder. Open in Browser should open the checker's local page. Quit should stay unavailable from Exile Tray.
 10. Open the Prices tab. Confirm a league name, a last-updated time, and prices. Use **Update from poe.ninja**. Search for a gem and confirm different levels or qualities are separate rows.
 11. Click another window, such as a browser. The scan hotkey should still work as usual there. Click the Path of Exile 2 window and press the hotkey. Exile Tray should read the screen once. It should not take over the key while the game is in the background.
-12. Open the Runeshape Combinations panel, then press the hotkey. Prices should appear beside tradeable rewards. Skill, support, and Verisium Pile rows should stay clear. Escape, the hotkey again, or the timer in Options should hide the prices. The game should still receive clicks and Escape.
+12. Open the Runeshape Combinations panel, then press the hotkey. Scanning should appear immediately. Placeholders should appear beside the reward rows, then each tradeable row should change to its price as it is read. Skill, support, Verisium Pile, and Unique Jewellery rows should stay clear. A tradeable row that cannot be priced should show a small ?. A click in the game, Escape, the hotkey again, or the timer in Options should hide the prices. The game should still receive clicks and Escape.
 13. If the panel is closed, the hotkey should show a short "Runeshape panel not found" message.
 14. Try the same check on the other monitor if the game can run there. The prices should stay lined up with the game window.
 15. In Options, disable Z Trade Expedition and confirm the hotkey no longer reads the Runeshape panel. Enable it again. Remove Awakened PoE Trade from Exile Tray and confirm the official app is still installed. Restore the plugin afterwards.

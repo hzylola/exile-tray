@@ -26,8 +26,10 @@ import { scanNeedsPriceRefresh } from "../core/prices/refreshPolicy.js";
 import { recognizeRewardImage } from "../core/recognition/recognize.js";
 import { createTesseractEngine } from "../core/recognition/ocr.js";
 import { decodeImage } from "../core/recognition/image.js";
-import { ScanResult } from "../core/recognition/scan.js";
-import { sanitizeSettings, userAgent, AppSettings } from "../core/settings.js";
+import { ScanProgress, ScanResult } from "../core/recognition/scan.js";
+import { migrateLoadedSettings, sanitizeSettings, userAgent, AppSettings } from "../core/settings.js";
+import { sanitizeDisplayCurrency } from "../core/prices/displayCurrency.js";
+import { clickDismissStart, noteOverlayClick, ClickDismissState } from "../core/overlayDismiss.js";
 import { buildTrayMenuModel, TrayMenuNode } from "../core/trayMenu.js";
 import { GGG_DISCLAIMER, GameId } from "../core/types.js";
 import { PriceLine, PriceSnapshot } from "../core/prices/types.js";
@@ -35,7 +37,7 @@ import { createBuiltinPlugins } from "../plugins/builtins.js";
 import { AppUpdater } from "./appUpdater.js";
 import { PluginCatalogService } from "./pluginCatalog.js";
 import { CATALOG_MANIFESTS } from "../core/plugins/state.js";
-import { captureGameWindow, captureScriptPath, escapeIsDown, escapeScriptPath } from "./capture.js";
+import { captureGameWindow, captureScriptPath, escapeIsDown, escapeScriptPath, hostScriptPath, WindowsHost } from "./capture.js";
 import { initAppLog, logEvent } from "./appLog.js";
 import { formatScanLog, saveFailedCapture } from "./scanDiagnostics.js";
 import { findCheckerBrowserUrl, officialConfigDir, officialOverlayKey } from "./checkerBridge.js";
@@ -57,7 +59,19 @@ let catalog: PluginCatalogService | null = null;
 let updater: AppUpdater | null = null;
 let locator: CheckerLocator | null = null;
 let scanBusy = false;
+let scanLive = false;
+let scanDismissed = false;
+let scanJobs = 0;
+let scanWorkerRestartPending = false;
+const CAPTURE_SETTLE_MS = 80;
+let scanEpoch = 0;
+let activeCapture: { x: number; y: number; width: number; height: number; path?: string; title?: string } | null = null;
+let progressImage = { width: 1, height: 1 };
+let progressSlots: Array<{ x: number; y: number; priceText: string; detail?: string | null; tier?: string | null; placeholder?: boolean } | null> = [];
 let escapeTimer: NodeJS.Timeout | null = null;
+let windowsHost: WindowsHost | null = null;
+let clickDismiss: ClickDismissState = { ignoreHeld: false };
+let dismissPollBusy = false;
 let settings: AppSettings;
 let prices: PriceSnapshot | null = null;
 let priceError: string | null = null;
@@ -107,15 +121,19 @@ function snapshotPath(): string {
 
 function loadSettings(): AppSettings {
   try {
-    return sanitizeSettings(JSON.parse(readFileSync(settingsPath(), "utf8")));
+    const migrated = migrateLoadedSettings(JSON.parse(readFileSync(settingsPath(), "utf8")));
+    settings = migrated.settings;
+    if (migrated.persist) saveSettingsFile();
+    return settings;
   } catch {
-    return sanitizeSettings(null);
+    settings = sanitizeSettings(null);
+    return settings;
   }
 }
 
 function saveSettingsFile(): void {
   mkdirSync(dataDir(), { recursive: true });
-  writeFileSync(settingsPath(), JSON.stringify(settings, null, 2), "utf8");
+  writeFileSync(settingsPath(), JSON.stringify({ ...settings, displayCurrencyMigrated: true }, null, 2), "utf8");
 }
 
 function savePluginState(): void {
@@ -513,34 +531,97 @@ function onHotkey(): void {
 
 async function handleHotkey(): Promise<void> {
   if (overlay?.visible()) {
+    scanLive = false;
+    scanDismissed = true;
+    scanEpoch += 1;
     overlay.hide();
     stopEscapePoll();
     return;
   }
   hotkeyActive = true;
   hotkeyCaptureUsed = false;
+  beginScanSession();
   try {
     if (pluginOn("z-trade-expedition")) {
       const title = adapter?.snapshot().foregroundTitle ?? "";
       if (title === "Path of Exile 2" && scanNeedsPriceRefresh(bookUpdatedAt(prices, "poe2"), new Date(), settings.priceRefreshHours)) {
         lastNotice = "Saved prices are older than the refresh interval. Updating from poe.ninja…";
+        overlay?.showScanning(null);
+        startEscapePoll();
         broadcast();
         await refreshAndWait(["poe2"], true);
+        overlay?.hideForCapture();
+        await delay(CAPTURE_SETTLE_MS);
       }
     }
     if (!hotkeyHandlers.length) {
       lastNotice = pluginOn("z-trade-altars")
         ? "Z Trade Altars is not implemented yet."
         : "No scan plugin is enabled. Install or turn on Z Trade Expedition in Options.";
+      showScanStatus(lastNotice);
       broadcast();
     }
     for (const handler of hotkeyHandlers) {
       await handler();
     }
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    lastNotice = message;
+    showScanStatus(message);
+    broadcast();
   } finally {
+    scanLive = false;
     hotkeyActive = false;
     hotkeyCaptureUsed = false;
   }
+}
+
+function beginScanSession(): void {
+  scanLive = true;
+  scanDismissed = false;
+  scanEpoch += 1;
+  activeCapture = null;
+  progressSlots = [];
+}
+
+function showScanStatus(message: string): void {
+  if (scanDismissed) return;
+  overlay?.showStatus(message, settings.overlayTimeoutSeconds);
+  startEscapePoll();
+}
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function applyScanProgress(progress: ScanProgress): void {
+  if (!scanLive || !overlay || !activeCapture) return;
+  if (progress.type === "rows") {
+    progressImage = { width: progress.imageWidth, height: progress.imageHeight };
+    progressSlots = progress.anchors.map((anchor) => ({
+      x: anchor.x / progress.imageWidth,
+      y: anchor.y / progress.imageHeight,
+      priceText: "…",
+      placeholder: true,
+    }));
+  } else if (progress.type === "row") {
+    const anchor = progress.badge
+      ? {
+        x: progress.badge.anchor.x / progressImage.width,
+        y: progress.badge.anchor.y / progressImage.height,
+        priceText: progress.badge.priceText,
+        detail: progress.badge.detail,
+        tier: progress.badge.tier,
+      }
+      : null;
+    progressSlots[progress.index] = anchor;
+  }
+  overlay.showProgress(
+    activeCapture,
+    progressImage.width,
+    progressImage.height,
+    progressSlots.filter((badge): badge is NonNullable<typeof badge> => Boolean(badge)),
+  );
 }
 
 async function runRewardScan(): Promise<void> {
@@ -556,8 +637,12 @@ async function runRewardScan(): Promise<void> {
     }
     if (scanNeedsPriceRefresh(bookUpdatedAt(prices, "poe2"), new Date(), settings.priceRefreshHours)) {
       lastNotice = "Saved prices are older than the refresh interval. Updating from poe.ninja…";
+      overlay?.showScanning(null);
+      startEscapePoll();
       broadcast();
       await refreshAndWait(["poe2"], true);
+      overlay?.hideForCapture();
+      await delay(CAPTURE_SETTLE_MS);
     }
     const cached = prices?.poe2?.lines ?? [];
     if (!cached.length) {
@@ -569,10 +654,10 @@ async function runRewardScan(): Promise<void> {
     }
     const imagePath = join(tmpdir(), `exile-tray-scan-${process.pid}.png`);
     hotkeyCaptureUsed = true;
-    const capture = await captureGameWindow(captureScriptPath(app.getAppPath()), title, imagePath);
+    const capture = await captureFocusedWindow(title, imagePath);
     const scan = await scanInWorker(imagePath, cached);
     recordScan(imagePath, scan);
-    overlay?.show(capture, scan, settings.overlayTimeoutSeconds);
+    if (scanLive) overlay?.show(capture, scan, settings.overlayTimeoutSeconds);
     startEscapePoll();
     lastNotice = scan.found
       ? `Read ${scan.badges.length} priced rewards from the Runeshape panel.`
@@ -580,6 +665,7 @@ async function runRewardScan(): Promise<void> {
     broadcast();
   } catch (error) {
     lastNotice = error instanceof Error ? error.message : String(error);
+    showScanStatus(lastNotice);
     broadcast();
   } finally {
     scanBusy = false;
@@ -609,16 +695,32 @@ function startScanWorker(): void {
   });
 }
 
+function restartScanWorker(): void {
+  if (scanJobs > 0) {
+    scanWorkerRestartPending = true;
+    return;
+  }
+  const child = scanWorker;
+  scanWorker = null;
+  child?.kill();
+  startScanWorker();
+}
+
 function scanInWorker(imagePath: string, priceLines: PriceLine[]): Promise<ScanResult> {
   startScanWorker();
   const child = scanWorker;
   if (!child) return Promise.reject(new Error("The reward reader could not start."));
+  scanJobs += 1;
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
       cleanup();
       reject(new Error("Reading the reward panel timed out."));
     }, 20000);
-    const onMessage = (message: { type?: string; scan?: ScanResult; message?: string }) => {
+    const onMessage = (message: { type?: string; scan?: ScanResult; message?: string; progress?: ScanProgress }) => {
+      if (message.type === "scan-progress" && message.progress) {
+        applyScanProgress(message.progress);
+        return;
+      }
       if (message.type === "scan-result" && message.scan) {
         cleanup();
         resolve(message.scan);
@@ -635,6 +737,11 @@ function scanInWorker(imagePath: string, priceLines: PriceLine[]): Promise<ScanR
       clearTimeout(timer);
       child.off("message", onMessage);
       child.off("exit", onExit);
+      scanJobs = Math.max(0, scanJobs - 1);
+      if (scanJobs === 0 && scanWorkerRestartPending) {
+        scanWorkerRestartPending = false;
+        restartScanWorker();
+      }
     };
     child.on("message", onMessage);
     child.on("exit", onExit);
@@ -653,18 +760,76 @@ function startEscapePoll(): void {
   stopEscapePoll();
   if (process.platform !== "win32") return;
   const script = escapeScriptPath(app.getAppPath());
+  void readDismissKeys(script).then((keys) => {
+    clickDismiss = clickDismissStart(keys.left);
+  }).catch(() => {
+    clickDismiss = clickDismissStart(false);
+  });
   escapeTimer = setInterval(() => {
-    void escapeIsDown(script)
-      .then((down) => {
-        if (down) {
-          overlay?.hide();
+    if (dismissPollBusy) return;
+    dismissPollBusy = true;
+    void readDismissKeys(script)
+      .then((keys) => {
+        if (!overlay?.visible()) {
+          stopEscapePoll();
+          return;
+        }
+        if (keys.escape) {
+          overlay.hide();
+          stopEscapePoll();
+          return;
+        }
+        const next = noteOverlayClick(clickDismiss, keys.left);
+        clickDismiss = next.state;
+        if (next.hide) {
+          overlay.hide();
           stopEscapePoll();
         }
       })
       .catch(() => {
-        // Escape polling must never disturb the tray.
+        // Key polling must never disturb the tray.
+      })
+      .finally(() => {
+        dismissPollBusy = false;
       });
   }, 80);
+}
+
+async function readDismissKeys(script: string): Promise<{ escape: boolean; left: boolean }> {
+  if (windowsHost) {
+    try {
+      return await windowsHost.poll();
+    } catch {
+      // Fall back to the one-shot Escape script if the helper is unavailable.
+    }
+  }
+  return { escape: await escapeIsDown(script), left: false };
+}
+
+async function captureFocusedWindow(title: string, imagePath: string) {
+  const epoch = scanEpoch;
+  overlay?.hideForCapture();
+  try {
+    let capture;
+    if (windowsHost) {
+      try {
+        capture = await windowsHost.capture(title, imagePath);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        if (/not focused|minimized|too small/i.test(message)) throw error;
+      }
+    }
+    capture = capture ?? await captureGameWindow(captureScriptPath(app.getAppPath()), title, imagePath);
+    activeCapture = capture;
+    if (scanLive && scanEpoch === epoch) {
+      overlay?.showScanning(capture);
+      startEscapePoll();
+    }
+    return capture;
+  } catch (error) {
+    if (scanLive && scanEpoch === epoch) showScanStatus(error instanceof Error ? error.message : String(error));
+    throw error;
+  }
 }
 
 function stopEscapePoll(): void {
@@ -803,7 +968,7 @@ function makePluginHost(pluginId: string, setTray: (items: TrayMenuItem[]) => vo
         }
         hotkeyCaptureUsed = true;
         const imagePath = join(tmpdir(), `exile-tray-plugin-${process.pid}.png`);
-        return captureGameWindow(captureScriptPath(app.getAppPath()), title, imagePath);
+        return captureFocusedWindow(title, imagePath);
       },
     },
     ocr: {
@@ -815,6 +980,7 @@ function makePluginHost(pluginId: string, setTray: (items: TrayMenuItem[]) => vo
     },
     overlay: {
       showBadges(capture, badges, status) {
+        if (scanDismissed) return;
         overlay?.showBadges(
           capture,
           capture.width,
@@ -824,22 +990,27 @@ function makePluginHost(pluginId: string, setTray: (items: TrayMenuItem[]) => vo
           badges,
           settings.overlayTimeoutSeconds,
         );
+        startEscapePoll();
       },
       showScan(capture, scan) {
+        if (scanDismissed) return;
         overlay?.show(capture, scan as ScanResult, settings.overlayTimeoutSeconds);
         startEscapePoll();
       },
       showStatus(message) {
-        overlay?.showStatus(message, settings.overlayTimeoutSeconds);
+        showScanStatus(message);
       },
       hide() {
+        scanLive = false;
+        scanDismissed = true;
         overlay?.hide();
+        stopEscapePoll();
       },
     },
     scan: {
       async run(imagePath, priceLines, displayCurrency) {
         const previous = settings.displayCurrency;
-        settings = { ...settings, displayCurrency: displayCurrency === "divine" || displayCurrency === "exalted" || displayCurrency === "chaos" ? displayCurrency : "auto" };
+        settings = { ...settings, displayCurrency: sanitizeDisplayCurrency(displayCurrency) };
         try {
           const scan = await scanInWorker(imagePath, priceLines as PriceLine[]);
           recordScan(imagePath, scan);
@@ -847,6 +1018,7 @@ function makePluginHost(pluginId: string, setTray: (items: TrayMenuItem[]) => vo
         } catch (error) {
           saveFailedCapture(dataDir(), imagePath);
           logEvent(`scan failed ${error instanceof Error ? error.message : String(error)}`);
+          showScanStatus(error instanceof Error ? error.message : String(error));
           throw error;
         } finally {
           settings = { ...settings, displayCurrency: previous };
@@ -871,6 +1043,7 @@ async function startPlugins(): Promise<void> {
     userAgent(VERSION, settings.contact),
   );
   catalog.installBundledDefaults(state);
+  restartScanWorker();
   plugins = new PluginRuntime(pluginsDir(), createBuiltinPlugins(), makePluginHost, state, () => {
     hotkeyHandlers.length = 0;
   });
@@ -886,6 +1059,7 @@ async function syncCatalogPlugins(): Promise<void> {
   const notes = await catalog.syncInstalled(plugins.getState());
   if (notes.length) {
     lastNotice = notes[0];
+    restartScanWorker();
     await plugins.reload();
     rebuildTray();
   }
@@ -953,6 +1127,7 @@ function registerIpc(): void {
       } catch {
         // Offline restore keeps the bundled copy.
       }
+      restartScanWorker();
     }
     await plugins?.restore(id);
     savePluginState();
@@ -969,6 +1144,7 @@ function registerIpc(): void {
       if (!plugins?.pluginFolder(id)) throw error;
       lastNotice = "The catalog download failed. The plugin already on this computer was kept.";
     }
+    restartScanWorker();
     await plugins?.restore(id);
     savePluginState();
     rebuildTray();
@@ -1041,6 +1217,16 @@ if (!gotLock) {
     adapter = new WindowsAdapter(watcherScriptPath(app.getAppPath()));
     adapter.start();
     overlay = new PriceOverlay();
+    overlay.prepare();
+    overlay.onHidden(() => {
+      scanLive = false;
+      scanDismissed = true;
+      stopEscapePoll();
+    });
+    if (process.platform === "win32") {
+      windowsHost = new WindowsHost(hostScriptPath(app.getAppPath()));
+      windowsHost.start();
+    }
     startScanWorker();
     applyLoginItem();
     await startPlugins();
@@ -1063,6 +1249,7 @@ app.on("will-quit", () => {
   scanWorker?.kill();
   overlay?.destroy();
   stopEscapePoll();
+  windowsHost?.stop();
   if (staleTimer) clearInterval(staleTimer);
   updater?.stop();
 });

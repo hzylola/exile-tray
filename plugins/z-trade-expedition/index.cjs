@@ -14,16 +14,18 @@ module.exports = {
 async function runExpedition(host) {
   if (host.games.focused() !== "poe2") {
     host.notice("Runeshape prices are for Path of Exile 2.");
+    host.overlay.showStatus("Runeshape prices are for Path of Exile 2.");
     return;
   }
   const prices = host.prices.lines("poe2");
   if (!prices.length) {
     host.notice("Prices are not loaded yet.");
+    host.overlay.showStatus("Prices are not loaded yet.");
     return;
   }
   const capture = await host.capture.captureFocusedGame();
   const settings = host.settings.get();
-  const scan = await host.scan.run(capture.path, prices, settings.displayCurrency || "auto");
+  const scan = await host.scan.run(capture.path, prices, settings.displayCurrency || "ecd");
   host.overlay.showScan(capture, scan);
   if (scan && scan.found) {
     const count = Array.isArray(scan.badges) ? scan.badges.length : 0;

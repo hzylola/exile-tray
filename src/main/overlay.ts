@@ -12,6 +12,8 @@ export interface CaptureRect {
 export class PriceOverlay {
   private window: BrowserWindow | null = null;
   private hideTimer: NodeJS.Timeout | null = null;
+  private hiddenHandler: (() => void) | null = null;
+  private suppressHidden = false;
 
   visible(): boolean {
     return Boolean(this.window && !this.window.isDestroyed() && this.window.isVisible());
@@ -22,7 +24,61 @@ export class PriceOverlay {
       clearTimeout(this.hideTimer);
       this.hideTimer = null;
     }
+    const wasVisible = this.visible();
     if (this.window && !this.window.isDestroyed()) this.window.hide();
+    if (wasVisible && !this.suppressHidden) this.hiddenHandler?.();
+  }
+
+  hideForCapture(): void {
+    this.suppressHidden = true;
+    this.hide();
+    this.suppressHidden = false;
+  }
+
+  prepare(): void {
+    this.ensureWindow();
+  }
+
+  showScanning(capture?: CaptureRect | null): void {
+    const window = this.ensureWindow();
+    if (capture) this.placeOnCapture(window, capture);
+    else this.placeOnCursorDisplay(window);
+    window.setIgnoreMouseEvents(true, { forward: true });
+    window.showInactive();
+    window.webContents.send("overlay:update", {
+      scanning: true,
+      found: true,
+      status: null,
+      badges: [],
+    });
+    if (this.hideTimer) {
+      clearTimeout(this.hideTimer);
+      this.hideTimer = null;
+    }
+  }
+
+  showProgress(
+    capture: CaptureRect,
+    imageWidth: number,
+    imageHeight: number,
+    badges: Array<{ x: number; y: number; priceText: string; detail?: string | null; tier?: string | null; placeholder?: boolean }>,
+  ): void {
+    const window = this.ensureWindow();
+    this.placeOnCapture(window, capture);
+    window.setIgnoreMouseEvents(true, { forward: true });
+    window.showInactive();
+    window.webContents.send("overlay:update", {
+      scanning: true,
+      imageWidth,
+      imageHeight,
+      found: true,
+      status: null,
+      badges,
+    });
+  }
+
+  onHidden(handler: () => void): void {
+    this.hiddenHandler = handler;
   }
 
   show(capture: CaptureRect, scan: ScanResult, timeoutSeconds: number): void {
@@ -37,6 +93,7 @@ export class PriceOverlay {
         y: badge.anchor.y / scan.imageHeight,
         priceText: badge.priceText,
         detail: badge.detail,
+        tier: badge.tier,
       })),
       timeoutSeconds,
     );
@@ -48,26 +105,15 @@ export class PriceOverlay {
     imageHeight: number,
     found: boolean,
     status: string | null,
-    badges: Array<{ x: number; y: number; priceText: string; detail?: string | null }>,
+    badges: Array<{ x: number; y: number; priceText: string; detail?: string | null; tier?: string | null }>,
     timeoutSeconds: number,
   ): void {
     const window = this.ensureWindow();
-    // Capture coordinates are physical pixels. Electron window bounds are DIP.
-    const dip = screen.screenToDipRect(null, {
-      x: capture.x,
-      y: capture.y,
-      width: capture.width,
-      height: capture.height,
-    });
-    window.setBounds({
-      x: Math.round(dip.x),
-      y: Math.round(dip.y),
-      width: Math.round(dip.width),
-      height: Math.round(dip.height),
-    });
+    this.placeOnCapture(window, capture);
     window.setIgnoreMouseEvents(true, { forward: true });
     window.showInactive();
     window.webContents.send("overlay:update", {
+      scanning: false,
       imageWidth,
       imageHeight,
       found,
@@ -83,15 +129,11 @@ export class PriceOverlay {
     const display = screen.getDisplayNearestPoint(point);
     // display.bounds are already DIP, so place the status window directly.
     const window = this.ensureWindow();
-    window.setBounds({
-      x: Math.round(display.bounds.x),
-      y: Math.round(display.bounds.y),
-      width: Math.round(display.bounds.width),
-      height: Math.round(display.bounds.height),
-    });
+    this.placeOnCursorDisplay(window);
     window.setIgnoreMouseEvents(true, { forward: true });
     window.showInactive();
     window.webContents.send("overlay:update", {
+      scanning: false,
       imageWidth: display.bounds.width,
       imageHeight: display.bounds.height,
       found: false,
@@ -132,5 +174,32 @@ export class PriceOverlay {
     this.window.setIgnoreMouseEvents(true, { forward: true });
     this.window.loadFile(join(__dirname, "..", "renderer", "overlay.html"));
     return this.window;
+  }
+
+  private placeOnCapture(window: BrowserWindow, capture: CaptureRect): void {
+    // Capture coordinates are physical pixels. Electron window bounds are DIP.
+    const dip = screen.screenToDipRect(null, {
+      x: capture.x,
+      y: capture.y,
+      width: capture.width,
+      height: capture.height,
+    });
+    window.setBounds({
+      x: Math.round(dip.x),
+      y: Math.round(dip.y),
+      width: Math.round(dip.width),
+      height: Math.round(dip.height),
+    });
+  }
+
+  private placeOnCursorDisplay(window: BrowserWindow): void {
+    const point = screen.getCursorScreenPoint();
+    const display = screen.getDisplayNearestPoint(point);
+    window.setBounds({
+      x: Math.round(display.bounds.x),
+      y: Math.round(display.bounds.y),
+      width: Math.round(display.bounds.width),
+      height: Math.round(display.bounds.height),
+    });
   }
 }

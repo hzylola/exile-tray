@@ -29,8 +29,18 @@ export const DEFAULT_SETTINGS: AppSettings = {
   priceRefreshHours: DEFAULT_PRICE_REFRESH_HOURS,
   leaguePoe1: "",
   leaguePoe2: "",
-  displayCurrency: "auto",
+  displayCurrency: "ecd",
 };
+
+export function migrateLoadedSettings(raw: unknown): { settings: AppSettings; persist: boolean } {
+  const input = raw && typeof raw === "object" ? raw as Partial<AppSettings> & { displayCurrencyMigrated?: boolean } : {};
+  const settings = sanitizeSettings(input);
+  if (input.displayCurrencyMigrated) return { settings, persist: false };
+  if (input.displayCurrency == null || input.displayCurrency === "auto") {
+    return { settings: { ...settings, displayCurrency: "ecd" }, persist: true };
+  }
+  return { settings, persist: true };
+}
 
 export function normalizeBaseUrl(url: string): string {
   const trimmed = url.trim().replace(/\/+$/, "");

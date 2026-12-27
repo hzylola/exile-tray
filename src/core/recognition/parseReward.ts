@@ -12,6 +12,8 @@ const NON_TRADEABLE = [
   /^support\s*:/i,
   /^skill\s*:/i,
   /^verisium\s*pile\b/i,
+  /^unique\s+jewel+ery$/i,
+  /^unique\s+jewelry$/i,
 ];
 
 export function cleanOcrText(raw: string): string {
@@ -43,7 +45,10 @@ export function parseRewardLine(raw: string): ParsedReward {
   const quantityMatch = matchQuantity(cleaned) ?? matchQuantity(raw);
   const quantityToken = quantityMatch?.[1] ?? "";
   const quantity = quantityToken === "I" || quantityToken === "l" ? 1 : quantityMatch ? Math.max(1, Number(quantityToken)) : 1;
-  let name = (quantityMatch ? quantityMatch[2] : cleaned).replace(/^x\s+/i, "").replace(/^[^A-Za-z]+/, "").replace(/[^A-Za-z' ]+$/g, "").trim();
+  let name = stripLeadingJunk(quantityMatch ? quantityMatch[2] : cleaned)
+    .replace(/^x\s+/i, "")
+    .replace(/^[^A-Za-z]+/, "");
+  name = keepLevel(name);
   name = name.replace(/\s+[A-Za-z]{1,2}$/g, (tail, offset, whole) => {
     const before = whole.slice(0, offset);
     return /\b(orb|gem|prism|bauble|saga|pile)$/i.test(before) ? "" : tail;
@@ -62,8 +67,23 @@ export function parseRewardLine(raw: string): ParsedReward {
 }
 
 function matchQuantity(text: string): RegExpMatchArray | null {
-  return text.match(/(?:^|[^A-Za-z0-9])([0-9]{1,2}|[Il])\s*[xX×][\s.]*([A-Za-z][A-Za-z' .\-]{2,})/)
-    ?? text.match(/(?:^|[^A-Za-z0-9])([0-9]{1,2})([A-Z][A-Za-z' .\-]{3,})/);
+  return text.match(/(?:^|[^A-Za-z0-9])([0-9]{1,2}|[Il])\s*[xX×][\s.]*([A-Za-z][A-Za-z0-9' ().\-]{2,})/)
+    ?? text.match(/(?:^|[^A-Za-z0-9])([0-9]{1,2})([A-Z][A-Za-z0-9' ().\-]{3,})/);
+}
+
+/** OCR sometimes prefixes a reward with a stray mark such as "xx" or "i,". */
+function stripLeadingJunk(text: string): string {
+  return text.replace(/^(?:[A-Za-z0-9]{1,2}[,.]?\s+)+(?=[A-Za-z]{3,})/, (prefix) => (
+    /^(?:[0-9]{1,2}|[Il])\s*[xX×]/i.test(prefix) ? prefix : ""
+  )).trim();
+}
+
+/** Keep a shown "(Level N)" and drop other trailing OCR junk. */
+function keepLevel(name: string): string {
+  const level = name.match(/^(.*?)\s*\(?\s*level\s*(\d{1,2})\s*\)?\s*$/i);
+  if (!level) return name.replace(/[^A-Za-z' ]+$/g, "").trim();
+  const base = level[1].replace(/[^A-Za-z' ]+$/g, "").trim();
+  return base ? `${base} (Level ${Number(level[2])})` : "";
 }
 
 function isNonTradeable(text: string): boolean {
@@ -71,7 +91,9 @@ function isNonTradeable(text: string): boolean {
   return /(skill|skil|ski)\s*(level|lever|leve|vevet)\s*\d+/i.test(text)
     || /\bsupport\s*:/i.test(text)
     || /\bskill\s*:/i.test(text)
-    || /verisium\s*pi/i.test(text);
+    || /verisium\s*pi/i.test(text)
+    || /\bunique\s+jewel+ery\b/i.test(text)
+    || /\bunique\s+jewelry\b/i.test(text);
 }
 
 export function normalizeName(name: string): string {

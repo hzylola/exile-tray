@@ -1,7 +1,7 @@
 {
   "id": "z-trade-expedition",
   "name": "Z Trade: Expedition",
-  "version": "0.4.2",
+  "version": "0.4.3",
   "description": "Reads the Runeshape Combinations panel after one hotkey press and shows cached prices.",
   "apiVersion": 1,
   "entry": "index.cjs"

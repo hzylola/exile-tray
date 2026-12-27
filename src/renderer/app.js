@@ -1,5 +1,6 @@
 import { DEFAULT_HOTKEY, hotkeyFromStroke } from "./hotkey.js";
-import { draftFromSettings, draftsEqual, nextOptionsView, shouldRenderOptionsForm } from "./optionsDraft.js";
+import { draftFromSettings, draftsEqual, nextOptionsView } from "./optionsDraft.js";
+import { formatDisplay, ratesFromLines } from "./prices/displayCurrency.js";
 
 const api = window.exileTray;
 let state = null;
@@ -111,21 +112,18 @@ function renderStatus() {
   });
 }
 
-function formatPrice(line) {
-  const currency = state?.settings?.displayCurrency || "auto";
-  if (currency === "divine" && line.divineValue != null) return `${trimNum(line.divineValue)} divine`;
-  if (currency === "exalted" && line.exaltedValue != null) return `${trimNum(line.exaltedValue)} exalted`;
-  if (currency === "chaos" && line.chaosValue != null) return `${trimNum(line.chaosValue)} chaos`;
-  if (line.chaosValue != null) return `${trimNum(line.chaosValue)} chaos`;
-  if (line.divineValue != null) return `${trimNum(line.divineValue)} divine`;
-  if (line.primaryValue != null) return `${trimNum(line.primaryValue)} ${line.primaryCurrency || ""}`.trim();
-  return "?";
-}
-
-function trimNum(value) {
-  if (value >= 100) return value.toFixed(0);
-  if (value >= 10) return value.toFixed(1);
-  return value.toFixed(2);
+function formatPrice(line, lines) {
+  const currency = state?.settings?.displayCurrency || "ecd";
+  const divine = line.divineValue ?? (line.primaryCurrency === "divine" ? line.primaryValue : null);
+  if (divine == null || !Number.isFinite(divine)) {
+    if (line.primaryValue != null) return { text: `${line.primaryValue} ${line.primaryCurrency || ""}`.trim(), tier: "plain" };
+    return { text: "?", tier: "plain" };
+  }
+  return formatDisplay(
+    { divine, exalted: line.exaltedValue, chaos: line.chaosValue },
+    currency,
+    ratesFromLines(lines || []),
+  );
 }
 
 function variantText(variant) {
@@ -142,48 +140,35 @@ function variantText(variant) {
 
 function renderPrices() {
   const root = document.getElementById("prices");
-  const book = state?.prices?.[priceGame];
-  const updated = book?.updatedAt ? new Date(book.updatedAt).toLocaleString() : "not updated yet";
-  const categories = [...new Set((book?.lines || []).map((line) => line.categoryLabel))].sort();
-  const query = priceQuery.trim().toLowerCase();
-  const rows = (book?.lines || []).filter((line) => {
-    if (priceCategory && line.categoryLabel !== priceCategory) return false;
-    if (!query) return true;
-    return `${line.name} ${variantText(line.variant)}`.toLowerCase().includes(query);
-  }).slice(0, 300);
+  if (!root.querySelector("#price-search")) mountPrices(root);
+  updatePrices(root);
+}
 
+function mountPrices(root) {
   root.innerHTML = `
     <div class="card">
       <div class="row">
-        <button data-game="poe1" class="${priceGame === "poe1" ? "primary" : ""}">Path of Exile</button>
-        <button data-game="poe2" class="${priceGame === "poe2" ? "primary" : ""}">Path of Exile 2</button>
+        <button data-game="poe1">Path of Exile</button>
+        <button data-game="poe2">Path of Exile 2</button>
         <button class="primary" id="refresh-prices">Update from poe.ninja</button>
       </div>
-      <p>League: ${book?.league ? escapeHtml(book.league.name) : "unknown"}</p>
-      <p>Last updated: ${escapeHtml(updated)}</p>
+      <p id="price-league"></p>
+      <p id="price-updated"></p>
       <p class="muted">Prices come from poe.ninja and are saved on this computer. Variants stay on separate rows. The display currency is chosen in Options.</p>
-      ${state?.priceBusy ? `<p>Updating prices… A full update can take about a minute, because requests are spaced out.</p>` : ""}
-      ${state?.priceError ? `<p class="bad">${escapeHtml(state.priceError)}</p>` : ""}
-      ${book?.errors?.length ? `<p class="bad">${escapeHtml(book.errors.join(" · "))}</p>` : ""}
+      <p id="price-busy" hidden>Updating prices… A full update can take about a minute, because requests are spaced out.</p>
+      <p class="bad" id="price-error" hidden></p>
+      <p class="bad" id="price-book-errors" hidden></p>
       <div class="row">
-        <input id="price-search" type="text" placeholder="Search" value="${escapeAttr(priceQuery)}" />
-        <select id="price-category"><option value="">All categories</option>${categories.map((name) => `<option ${name === priceCategory ? "selected" : ""}>${escapeHtml(name)}</option>`).join("")}</select>
+        <input id="price-search" type="text" placeholder="Search" />
+        <select id="price-category"><option value="">All categories</option></select>
       </div>
     </div>
     <div class="card">
       <table>
         <thead><tr><th></th><th>Item</th><th>Variant</th><th>Category</th><th>Price</th></tr></thead>
-        <tbody>
-          ${rows.map((line) => `<tr>
-            <td>${line.iconUrl ? `<img class="icon" alt="" src="${escapeAttr(line.iconUrl)}" />` : ""}</td>
-            <td>${escapeHtml(line.name)}</td>
-            <td>${escapeHtml(variantText(line.variant) || "—")}</td>
-            <td>${escapeHtml(line.categoryLabel)}</td>
-            <td class="price">${escapeHtml(formatPrice(line))}</td>
-          </tr>`).join("")}
-        </tbody>
+        <tbody id="price-rows"></tbody>
       </table>
-      <p class="muted">Showing ${rows.length} rows. Search to narrow the list.</p>
+      <p class="muted" id="price-count"></p>
     </div>
   `;
   root.querySelectorAll("[data-game]").forEach((button) => {
@@ -196,15 +181,65 @@ function renderPrices() {
   root.querySelector("#refresh-prices").addEventListener("click", () => api.refreshPrices(priceGame));
   root.querySelector("#price-search").addEventListener("input", (event) => {
     priceQuery = event.target.value;
-    renderPrices();
-    const input = document.getElementById("price-search");
-    input.focus();
-    input.setSelectionRange(priceQuery.length, priceQuery.length);
+    updatePrices(root);
   });
   root.querySelector("#price-category").addEventListener("change", (event) => {
     priceCategory = event.target.value;
-    renderPrices();
+    updatePrices(root);
   });
+}
+
+function updatePrices(root) {
+  const book = state?.prices?.[priceGame];
+  const lines = book?.lines || [];
+  const updated = book?.updatedAt ? new Date(book.updatedAt).toLocaleString() : "not updated yet";
+  const categories = [...new Set(lines.map((line) => line.categoryLabel))].sort();
+  const query = priceQuery.trim().toLowerCase();
+  const rows = lines.filter((line) => {
+    if (priceCategory && line.categoryLabel !== priceCategory) return false;
+    if (!query) return true;
+    return `${line.name} ${variantText(line.variant)}`.toLowerCase().includes(query);
+  }).slice(0, 300);
+
+  root.querySelectorAll("[data-game]").forEach((button) => {
+    button.classList.toggle("primary", button.dataset.game === priceGame);
+  });
+  root.querySelector("#price-league").textContent = `League: ${book?.league ? book.league.name : "unknown"}`;
+  root.querySelector("#price-updated").textContent = `Last updated: ${updated}`;
+  const busy = root.querySelector("#price-busy");
+  busy.hidden = !state?.priceBusy;
+  const error = root.querySelector("#price-error");
+  error.hidden = !state?.priceError;
+  error.textContent = state?.priceError || "";
+  const bookErrors = root.querySelector("#price-book-errors");
+  bookErrors.hidden = !book?.errors?.length;
+  bookErrors.textContent = book?.errors?.length ? book.errors.join(" · ") : "";
+
+  const search = root.querySelector("#price-search");
+  if (document.activeElement !== search && search.value !== priceQuery) search.value = priceQuery;
+
+  const category = root.querySelector("#price-category");
+  const categoryKey = categories.join("\n");
+  if (category.dataset.key !== categoryKey) {
+    const selected = priceCategory;
+    category.innerHTML = `<option value="">All categories</option>${categories.map((name) => `<option>${escapeHtml(name)}</option>`).join("")}`;
+    category.dataset.key = categoryKey;
+    category.value = selected;
+  } else if (document.activeElement !== category && category.value !== priceCategory) {
+    category.value = priceCategory;
+  }
+
+  root.querySelector("#price-rows").innerHTML = rows.map((line) => {
+    const price = formatPrice(line, lines);
+    return `<tr>
+            <td>${line.iconUrl ? `<img class="icon" alt="" src="${escapeAttr(line.iconUrl)}" />` : ""}</td>
+            <td>${escapeHtml(line.name)}</td>
+            <td>${escapeHtml(variantText(line.variant) || "—")}</td>
+            <td>${escapeHtml(line.categoryLabel)}</td>
+            <td class="price tier-${escapeAttr(price.tier)}">${escapeHtml(price.text)}</td>
+          </tr>`;
+  }).join("");
+  root.querySelector("#price-count").textContent = `Showing ${rows.length} rows. Search to narrow the list.`;
 }
 
 function leagueOptions(game, selected) {
@@ -256,7 +291,7 @@ function readOptionsForm() {
     overlayTimeoutSeconds: value("overlay-timeout"),
     leaguePoe1: value("league-poe1"),
     leaguePoe2: value("league-poe2"),
-    displayCurrency: value("display-currency") || "auto",
+    displayCurrency: value("display-currency") || "ecd",
   };
 }
 
@@ -288,8 +323,13 @@ function renderOptions(force = false) {
   const settings = state?.settings;
   if (!settings) return;
   optionsView = nextOptionsView(optionsView, draftFromSettings(settings));
-  const keepForm = hotkeyRecording || !shouldRenderOptionsForm(optionsView);
-  if (!force && keepForm && root.querySelector("#hotkey-card")) {
+  if (!force && root.querySelector("#hotkey-card")) {
+    if (!optionsView.dirty && !hotkeyRecording) {
+      const draft = optionsView.draft || draftFromSettings(settings);
+      syncLeagueSelect("league-poe1", "poe1", draft.leaguePoe1);
+      syncLeagueSelect("league-poe2", "poe2", draft.leaguePoe2);
+      syncOptionsForm(draft);
+    }
     renderPluginList();
     const catalogNote = document.getElementById("catalog-note");
     if (catalogNote) catalogNote.textContent = state.catalogError ? `Plugin catalog: ${state.catalogError}. Installed plugins are still used.` : "";
@@ -318,6 +358,7 @@ function renderOptions(force = false) {
       <select id="league-poe2">${leagueOptions("poe2", draft.leaguePoe2)}</select>
       <label for="display-currency">Currency used to display prices</label>
       <select id="display-currency">
+        <option value="ecd" ${draft.displayCurrency === "ecd" ? "selected" : ""}>Exalted + Chaos + Divine</option>
         <option value="auto" ${draft.displayCurrency === "auto" ? "selected" : ""}>Auto</option>
         <option value="divine" ${draft.displayCurrency === "divine" ? "selected" : ""}>Divine</option>
         <option value="exalted" ${draft.displayCurrency === "exalted" ? "selected" : ""}>Exalted</option>
@@ -349,7 +390,7 @@ function renderOptions(force = false) {
       <label><input id="start-windows" type="checkbox" ${draft.startWithWindows ? "checked" : ""} /> Start with Windows</label>
       <label for="overlay-timeout">Seconds to keep reward prices on screen</label>
       <input id="overlay-timeout" type="text" value="${escapeAttr(draft.overlayTimeoutSeconds)}" />
-      <p class="muted">The hotkey reads the Runeshape Combinations panel once. Escape, the same hotkey, or this timer hides the prices.</p>
+      <p class="muted">The hotkey reads the Runeshape Combinations panel once. A click in the game, Escape, the same hotkey, or this timer hides the prices.</p>
       <div class="row"><button class="primary" id="save-settings">Save options</button><span id="save-status" class="${optionsError ? "bad" : "good"}">${escapeHtml(optionsError || optionsMessage)}</span></div>
     </div>
   `;
@@ -401,6 +442,39 @@ function bindPluginButtons(root) {
       await api.installPlugin(button.dataset.install);
     });
   });
+}
+
+function syncLeagueSelect(id, game, selected) {
+  const field = document.getElementById(id);
+  if (!field || document.activeElement === field) return;
+  const html = leagueOptions(game, selected);
+  if (field.dataset.key !== html) {
+    field.innerHTML = html;
+    field.dataset.key = html;
+  }
+  if (field.value !== selected) field.value = selected;
+}
+
+function syncOptionsForm(draft) {
+  setFieldValue("path-poe1", draft.checkerPathPoe1);
+  setFieldValue("path-poe2", draft.checkerPathPoe2);
+  setFieldValue("ninja-url", draft.ninjaBaseUrl);
+  setFieldValue("contact", draft.contact);
+  setFieldValue("refresh-hours", draft.priceRefreshHours);
+  setFieldValue("overlay-timeout", draft.overlayTimeoutSeconds);
+  setFieldValue("league-poe1", draft.leaguePoe1);
+  setFieldValue("league-poe2", draft.leaguePoe2);
+  setFieldValue("display-currency", draft.displayCurrency);
+  const start = document.getElementById("start-windows");
+  if (start && document.activeElement !== start) start.checked = Boolean(draft.startWithWindows);
+  const recorder = document.getElementById("hotkey-recorder");
+  if (recorder && !hotkeyRecording) recorder.textContent = draft.hotkey;
+}
+
+function setFieldValue(id, value) {
+  const field = document.getElementById(id);
+  if (!field || document.activeElement === field) return;
+  if (field.value !== String(value ?? "")) field.value = String(value ?? "");
 }
 
 function refreshHotkeyStatus() {

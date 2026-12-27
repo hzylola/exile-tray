@@ -26,9 +26,39 @@ html, body {
   color: #cbb89a;
   font-size: 11px;
 }
+.badge.tier-chaos {
+  background: rgba(92, 42, 8, 0.92);
+  color: #ffb15a;
+  border-color: #e07a1f;
+}
+.badge.tier-chaos small { color: #ffc98a; }
+.badge.tier-divine {
+  background: #ffffff;
+  color: #c41e1e;
+  border: 1px solid #c41e1e;
+}
+.badge.tier-divine small { color: #c41e1e; }
+.badge.unpriced {
+  background: rgba(18, 14, 10, 0.72);
+  color: #d7c4a4;
+  border-color: #8a7354;
+  min-width: 1.4em;
+  text-align: center;
+}
+.badge.placeholder {
+  background: rgba(18, 14, 10, 0.72);
+  color: #d7c4a4;
+  border-color: #8a7354;
+  min-width: 1.6em;
+  text-align: center;
+}
 .pill {
   left: 50%;
   top: 8%;
   transform: translate(-50%, 0);
   font-size: 14px;
+}
+.pill.scanning {
+  top: 3%;
+  font-size: 13px;
 }

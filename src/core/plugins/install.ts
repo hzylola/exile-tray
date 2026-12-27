@@ -5,6 +5,7 @@ import { verifySha256 } from "./checksum.js";
 import { CatalogPlugin } from "./catalog.js";
 import { parseManifest } from "./manifest.js";
 import { readFileSync } from "node:fs";
+import { isNewerVersion } from "../update/policy.js";
 
 export async function installVerifiedArchive(
   archivePath: string,
@@ -47,8 +48,22 @@ export function installBundledPlugin(bundledDir: string, pluginsDir: string, id:
   const source = join(bundledDir, id);
   const target = join(pluginsDir, id);
   if (!existsSync(join(source, "plugin.json"))) return false;
-  if (existsSync(join(target, "plugin.json"))) return false;
+  const bundledVersion = readPluginVersion(source);
+  if (existsSync(join(target, "plugin.json"))) {
+    const installedVersion = readPluginVersion(target);
+    if (!bundledVersion || !isNewerVersion(bundledVersion, installedVersion || "0.0.0")) return false;
+    rmSync(target, { recursive: true, force: true });
+  }
   mkdirSync(pluginsDir, { recursive: true });
   cpSync(source, target, { recursive: true });
   return true;
+}
+
+function readPluginVersion(folder: string): string | null {
+  try {
+    const manifest = JSON.parse(readFileSync(join(folder, "plugin.json"), "utf8")) as { version?: string };
+    return manifest.version?.trim() || null;
+  } catch {
+    return null;
+  }
 }

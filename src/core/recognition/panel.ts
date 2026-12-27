@@ -256,10 +256,15 @@ export function findRewardBands(image: Raster, panel: Rect): RewardBand[] {
     const twoLine = height >= singleHeight * 1.5;
     const textTop = twoLine ? band.y0 + Math.floor(height * 0.48) : band.y0;
     const textLeftFrac = twoLine ? 0.42 : 0.3;
+    const textLeft = panel.x + Math.round(panel.width * textLeftFrac);
+    // Reward text is right-aligned. A fixed 0.935 cutoff clipped the last letters
+    // of names such as "Exalted Orb". Crop to the ink instead, and stop before
+    // the panel border so OCR does not read the frame as extra characters.
+    const textRight = rewardTextRight(image, panel, textTop, band.y1, textLeft);
     const textBox: Rect = {
-      x: panel.x + Math.round(panel.width * textLeftFrac),
+      x: textLeft,
       y: textTop,
-      width: Math.round(panel.width * (0.935 - textLeftFrac)),
+      width: Math.max(8, textRight - textLeft),
       height: band.y1 - textTop + 1,
     };
     return {
@@ -306,6 +311,36 @@ function brightFraction(image: Raster, y: number, x0: number, x1: number, thresh
     if (luminance(image, x, y) >= threshold) bright += 1;
   }
   return total ? bright / total : 0;
+}
+
+function rewardTextRight(image: Raster, panel: Rect, y0: number, y1: number, textLeft: number): number {
+  const panelRight = panel.x + panel.width;
+  const start = Math.max(textLeft, panel.x + Math.round(panel.width * 0.34));
+  const top = Math.max(0, y0);
+  const bottom = Math.min(image.height - 1, y1);
+  const height = Math.max(1, bottom - top + 1);
+  if (panelRight - 4 <= start || bottom < top) return Math.max(textLeft + 8, panelRight - 4);
+  const background = rowMedian(image, Math.round((top + bottom) / 2), start, panelRight - 2);
+  let border = panelRight - 2;
+  for (let x = panelRight - 1; x >= panelRight - Math.max(8, Math.round(panel.width * 0.04)); x--) {
+    let dark = 0;
+    for (let y = top; y <= bottom; y++) {
+      if (luminance(image, x, y) <= background - 22) dark += 1;
+    }
+    // The panel frame is a dark vertical stroke. Stop the crop before it.
+    if (dark >= height * 0.55) border = x;
+  }
+  let last = start;
+  for (let x = start; x < border - 1; x++) {
+    let dark = 0;
+    for (let y = top; y <= bottom; y++) {
+      if (luminance(image, x, y) <= background - 28) dark += 1;
+    }
+    if (dark >= 2 && dark < height * 0.72) last = x;
+  }
+  const padded = Math.min(border - 1, last + 3);
+  if (last <= start + 4) return Math.max(textLeft + 8, border - 1);
+  return padded;
 }
 
 function parchmentFraction(image: Raster, rect: Rect, panel: Rect): number {

@@ -47,7 +47,7 @@ export function draftFromSettings(settings: {
     overlayTimeoutSeconds: String(settings.overlayTimeoutSeconds ?? 12),
     leaguePoe1: settings.leaguePoe1 ?? "",
     leaguePoe2: settings.leaguePoe2 ?? "",
-    displayCurrency: settings.displayCurrency ?? "auto",
+    displayCurrency: settings.displayCurrency ?? "ecd",
   };
 }
 

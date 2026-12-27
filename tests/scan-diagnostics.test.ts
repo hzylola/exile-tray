@@ -47,5 +47,47 @@ describe("scan diagnostics", () => {
     expect(script).not.toContain("GetWindowRect");
     const overlay = readFileSync(join(__dirname, "../src/main/overlay.ts"), "utf8");
     expect(overlay).toContain("screenToDipRect");
+    const host = readFileSync(join(__dirname, "../resources/host.ps1"), "utf8");
+    expect(host).toContain("GetAsyncKeyState(0x01)");
+    expect(host).toContain("GetAsyncKeyState(0x1B)");
+    expect(host).toContain("CopyFromScreen");
+    const overlaySource = readFileSync(join(__dirname, "../src/main/overlay.ts"), "utf8");
+    expect(overlaySource).not.toContain("setContentProtection");
+    const hostSource = readFileSync(join(__dirname, "../src/main/capture.ts"), "utf8");
+    expect(hostSource).toContain("stderr.on(\"data\"");
+    expect(hostSource).toContain("The Windows helper stopped.");
+    expect(hostSource).toContain("resetHelper");
+    expect(hostSource).toContain("unhandled rejection");
+  });
+
+  it("logs an unpriced tradeable row and the raw OCR text", () => {
+    const scan = {
+      found: true,
+      status: null,
+      headerText: "",
+      headerVerified: true,
+      panel: null,
+      rows: [{
+        raw: "1x Mystery Relic",
+        cleaned: "1x Mystery Relic",
+        quantity: 1,
+        name: "Mystery Relic",
+        tradeable: true,
+        matchedName: null,
+        priceText: "?",
+        detail: null,
+        unpricedReason: "no price match",
+        box: { x: 0, y: 0, width: 1, height: 1 },
+        textBox: { x: 0, y: 0, width: 1, height: 1 },
+      }],
+      badges: [],
+      elapsedMs: 40,
+      imageWidth: 1920,
+      imageHeight: 1080,
+      failureStage: null,
+      detectionMethod: "geometry",
+    } as ScanResult;
+    expect(formatScanLog(scan)).toContain("1x Mystery Relic");
+    expect(formatScanLog(scan)).toContain("no price match");
   });
 });

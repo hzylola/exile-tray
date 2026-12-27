@@ -19,6 +19,13 @@ export function saveFailedCapture(userDataDir: string, imagePath: string): strin
 
 export function formatScanLog(scan: ScanResult): string {
   const rows = scan.rows.map((row) => row.raw || row.cleaned || "").join(" | ");
+  const unpriced = scan.rows
+    .filter((row) => row.unpricedReason)
+    .map((row) => `${row.raw || row.cleaned || "?"} (${row.unpricedReason})`)
+    .join(" | ");
+  const timings = scan.timings
+    ? `decode=${scan.timings.decodeMs}ms detect=${scan.timings.detectMs}ms header=${scan.timings.headerMs}ms ocr=${scan.timings.rowOcrMs}ms match=${scan.timings.matchMs}ms`
+    : "";
   return [
     "scan",
     `size=${scan.imageWidth}x${scan.imageHeight}`,
@@ -28,6 +35,8 @@ export function formatScanLog(scan: ScanResult): string {
     `rows=${scan.rows.length}`,
     `badges=${scan.badges.length}`,
     `elapsed=${scan.elapsedMs}ms`,
+    timings,
     `ocr=${rows || "-"}`,
-  ].join(" ");
+    unpriced ? `unpriced=${unpriced}` : "",
+  ].filter(Boolean).join(" ");
 }
