@@ -1,9 +1,9 @@
 import { DisplayCurrency } from "../prices/displayCurrency.js";
 import { PriceLine } from "../prices/types.js";
-import { cropRaster, decodeImage, prepareOcrImage, Raster, Rect } from "./image.js";
+import { cropRaster, decodeImage, prepareDarkOcrImage, prepareOcrImage, Raster, Rect } from "./image.js";
 import { formatMatchedPrice, matchPriceName } from "./matchPrice.js";
 import { createTesseractEngine, OcrEngine } from "./ocr.js";
-import { detectRuneshapePanel, PanelDetection } from "./panel.js";
+import { detectRuneshapePanelDetailed, expectedPanelRect, findRewardBands, PanelDetection } from "./panel.js";
 import { headerLooksLikeRuneshape, parseRewardLine } from "./parseReward.js";
 
 export interface ScanBadge {
@@ -39,6 +39,8 @@ export interface ScanResult {
   elapsedMs: number;
   imageWidth: number;
   imageHeight: number;
+  failureStage: string | null;
+  detectionMethod: string | null;
 }
 
 export interface ScanOptions {
@@ -54,21 +56,27 @@ export interface ScanOptions {
 export async function scanRuneshapeImage(bytes: Buffer, options: ScanOptions): Promise<ScanResult> {
   const started = Date.now();
   const image = decodeImage(bytes);
-  const detection = detectRuneshapePanel(image);
+  const ocr = options.ocr ?? createTesseractEngine();
+  const detected = detectRuneshapePanelDetailed(image);
+  let detection = detected.detection;
+  let failureStage = detected.detection ? null : detected.stage;
+  if (detection?.method === "expected") {
+    const headerText = await readHeader(ocr, image, detection.header);
+    if (!headerLooksLikeRuneshape(headerText)) {
+      detection = null;
+      failureStage = "expected-header";
+    }
+  }
   if (!detection) {
-    return emptyResult(image, started, "Runeshape panel not found");
+    const fallback = await detectByHeaderOcr(image, ocr);
+    if (fallback) detection = fallback;
+  }
+  if (!detection) {
+    return emptyResult(image, started, "Runeshape panel not found", failureStage ?? "not-found");
   }
 
-  const ocr = options.ocr ?? createTesseractEngine();
-  const headerCrop = cropRaster(image, detection.header);
-  const headerAttempts = [
-    await ocr.recognize(headerCrop, "11"),
-    await ocr.recognize(headerCrop, "7"),
-  ];
-  const headerText = headerAttempts.map((text) => text.replace(/\s+/g, " ").trim()).find((text) => headerLooksLikeRuneshape(text))
-    ?? headerAttempts.map((text) => text.replace(/\s+/g, " ").trim()).find(Boolean)
-    ?? "";
-  const headerVerified = headerLooksLikeRuneshape(headerText) || detection.headerScore >= 0.35;
+  const headerText = await readHeader(ocr, image, detection.header);
+  const headerVerified = headerLooksLikeRuneshape(headerText) || detection.headerScore >= 0.28;
 
   const rows: ScanRow[] = [];
   const badges: ScanBadge[] = [];
@@ -123,6 +131,8 @@ export async function scanRuneshapeImage(bytes: Buffer, options: ScanOptions): P
     elapsedMs: Date.now() - started,
     imageWidth: image.width,
     imageHeight: image.height,
+    failureStage: null,
+    detectionMethod: detection.method,
   };
 }
 
@@ -137,12 +147,52 @@ async function readRewardText(
   prices: PriceLine[],
 ): Promise<string> {
   const crop = cropRaster(image, textBox);
-  const prepared = (await ocr.recognize(prepareOcrImage(crop, 68), "7")).replace(/\s+/g, " ").trim();
-  if (rewardTextIsUseful(prepared, prices)) return prepared;
-  const mild = (await ocr.recognize(prepareOcrImage(crop, 84), "7")).replace(/\s+/g, " ").trim();
-  if (rewardTextIsUseful(mild, prices)) return mild;
-  const plain = (await ocr.recognize(crop, "7")).replace(/\s+/g, " ").trim();
-  return rewardTextIsUseful(plain, prices) ? plain : prepared || mild || plain;
+  const padded = cropRaster(image, padTextBox(image, textBox, 3));
+  const seen: string[] = [];
+  const consider = async (raster: Raster, prepared: boolean, dark: boolean): Promise<string | null> => {
+    const source = dark ? prepareDarkOcrImage(raster, 72) : prepared ? prepareOcrImage(raster, 68) : raster;
+    const text = (await ocr.recognize(source, "7")).replace(/\s+/g, " ").trim();
+    if (text) seen.push(text);
+    return rewardTextIsComplete(text, prices) ? text : null;
+  };
+
+  // Dark home captures lose the reward line in the fixed contrast stretch.
+  // Read the padded crop directly first, then fall back to the earlier office path.
+  if (cropMedian(crop) < 150) {
+    const direct = await consider(padded, false, false);
+    if (direct) return direct;
+    const stretched = await consider(padded, false, true);
+    if (stretched) return stretched;
+  }
+
+  const prepared = await consider(crop, true, false);
+  if (prepared) return prepared;
+  // A taller crop keeps the quantity digit when the capture was resized.
+  const paddedPlain = await consider(padded, false, false);
+  if (paddedPlain) return paddedPlain;
+  const mildText = (await ocr.recognize(prepareOcrImage(crop, 84), "7")).replace(/\s+/g, " ").trim();
+  if (mildText) seen.push(mildText);
+  if (rewardTextIsComplete(mildText, prices)) return mildText;
+  const plain = await consider(crop, false, false);
+  if (plain) return plain;
+  const stretched = await consider(padded, false, true);
+  if (stretched) return stretched;
+  return seen.find((text) => rewardTextIsUseful(text, prices)) || seen.find(Boolean) || "";
+}
+
+function padTextBox(image: Raster, box: Rect, pad: number): Rect {
+  const y = Math.max(0, box.y - pad);
+  const bottom = Math.min(image.height, box.y + box.height + pad);
+  return { x: box.x, y, width: box.width, height: Math.max(1, bottom - y) };
+}
+
+function cropMedian(crop: Raster): number {
+  const values: number[] = [];
+  for (let i = 0; i < crop.data.length; i += 16) {
+    values.push((crop.data[i] + crop.data[i + 1] + crop.data[i + 2]) / 3);
+  }
+  values.sort((a, b) => a - b);
+  return values[Math.floor(values.length / 2)] ?? 0;
 }
 
 function rewardTextIsUseful(raw: string, prices: PriceLine[]): boolean {
@@ -152,7 +202,45 @@ function rewardTextIsUseful(raw: string, prices: PriceLine[]): boolean {
   return matchPriceName(parsed.name, prices).kind !== "none";
 }
 
-function emptyResult(image: Raster, started: number, status: string): ScanResult {
+function rewardTextIsComplete(raw: string, prices: PriceLine[]): boolean {
+  if (!rewardTextIsUseful(raw, prices)) return false;
+  const parsed = parseRewardLine(raw);
+  if (!parsed.tradeable) return true;
+  if (/uncut spirit/i.test(parsed.name)) return true;
+  return /(?:^|[^A-Za-z0-9])(?:[0-9]{1,2}|[Il])\s*[xX×]/.test(raw);
+}
+
+async function readHeader(ocr: OcrEngine, image: Raster, header: Rect): Promise<string> {
+  const headerCrop = cropRaster(image, header);
+  const headerAttempts = [
+    await ocr.recognize(headerCrop, "11"),
+    await ocr.recognize(headerCrop, "7"),
+  ];
+  const matched = headerAttempts.map((text) => text.replace(/\s+/g, " ").trim()).find((text) => headerLooksLikeRuneshape(text));
+  if (matched) return matched;
+  const prepared = (await ocr.recognize(prepareOcrImage(headerCrop, 56), "7")).replace(/\s+/g, " ").trim();
+  if (headerLooksLikeRuneshape(prepared)) return prepared;
+  const stretched = (await ocr.recognize(prepareDarkOcrImage(headerCrop, 56), "11")).replace(/\s+/g, " ").trim();
+  if (headerLooksLikeRuneshape(stretched)) return stretched;
+  return headerAttempts.map((text) => text.replace(/\s+/g, " ").trim()).find(Boolean) || prepared || stretched;
+}
+
+async function detectByHeaderOcr(image: Raster, ocr: OcrEngine): Promise<PanelDetection | null> {
+  const panel = expectedPanelRect(image);
+  const header: Rect = {
+    x: panel.x + Math.round(panel.width * 0.08),
+    y: panel.y + Math.round(image.height * 0.008),
+    width: Math.round(panel.width * 0.84),
+    height: Math.max(12, Math.round(image.height * 0.055)),
+  };
+  const headerText = await readHeader(ocr, image, header);
+  if (!headerLooksLikeRuneshape(headerText)) return null;
+  const rows = findRewardBands(image, panel);
+  if (!rows.length) return null;
+  return { panel, header, rows, headerScore: 0.3, method: "expected" };
+}
+
+function emptyResult(image: Raster, started: number, status: string, failureStage: string): ScanResult {
   return {
     found: false,
     status,
@@ -164,6 +252,8 @@ function emptyResult(image: Raster, started: number, status: string): ScanResult
     elapsedMs: Date.now() - started,
     imageWidth: image.width,
     imageHeight: image.height,
+    failureStage,
+    detectionMethod: null,
   };
 }
 

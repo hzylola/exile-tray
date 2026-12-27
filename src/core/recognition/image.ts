@@ -108,12 +108,43 @@ export function resizeBilinear(image: Raster, width: number, height: number): Ra
 
 /** Scale a crop so its height is near targetHeight, then raise contrast for OCR. */
 export function prepareOcrImage(crop: Raster, targetHeight = 68): Raster {
-  const scale = Math.max(2, Math.round(targetHeight / Math.max(1, crop.height)));
+  const scale = Math.max(1, Math.round(targetHeight / Math.max(1, crop.height)));
   const scaled = resizeBilinear(crop, crop.width * scale, crop.height * scale);
   const contrasted = createRaster(scaled.width, scaled.height, 255);
   for (let i = 0; i < scaled.data.length; i += 4) {
     const lum = (scaled.data[i] + scaled.data[i + 1] + scaled.data[i + 2]) / 3;
     const boosted = Math.max(0, Math.min(255, (lum - 128) * 1.75 + 128));
+    contrasted.data[i] = boosted;
+    contrasted.data[i + 1] = boosted;
+    contrasted.data[i + 2] = boosted;
+    contrasted.data[i + 3] = 255;
+  }
+  const pad = 16;
+  const padded = createRaster(contrasted.width + pad * 2, contrasted.height + pad * 2, 255);
+  for (let y = 0; y < contrasted.height; y++) {
+    const src = y * contrasted.width * 4;
+    const dst = ((y + pad) * padded.width + pad) * 4;
+    padded.data.set(contrasted.data.subarray(src, src + contrasted.width * 4), dst);
+  }
+  return padded;
+}
+
+/** Stretch a dark crop using its own luminance range, then pad it for OCR. */
+export function prepareDarkOcrImage(crop: Raster, targetHeight = 68): Raster {
+  const scale = Math.max(1, Math.round(targetHeight / Math.max(1, crop.height)));
+  const scaled = resizeBilinear(crop, crop.width * scale, crop.height * scale);
+  const samples: number[] = [];
+  for (let i = 0; i < scaled.data.length; i += 16) {
+    samples.push((scaled.data[i] + scaled.data[i + 1] + scaled.data[i + 2]) / 3);
+  }
+  samples.sort((a, b) => a - b);
+  const low = samples[Math.floor(samples.length * 0.08)] ?? 0;
+  const high = samples[Math.floor(samples.length * 0.92)] ?? 255;
+  const span = Math.max(24, high - low);
+  const contrasted = createRaster(scaled.width, scaled.height, 255);
+  for (let i = 0; i < scaled.data.length; i += 4) {
+    const lum = (scaled.data[i] + scaled.data[i + 1] + scaled.data[i + 2]) / 3;
+    const boosted = Math.max(0, Math.min(255, ((lum - low) / span) * 255));
     contrasted.data[i] = boosted;
     contrasted.data[i + 1] = boosted;
     contrasted.data[i + 2] = boosted;

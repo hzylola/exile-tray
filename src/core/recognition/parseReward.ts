@@ -24,6 +24,8 @@ export function cleanOcrText(raw: string): string {
 
   text = text.replace(/^[^A-Za-z0-9]+/, "");
   text = text.replace(/[^A-Za-z0-9)'%]+$/g, "");
+  // Tesseract often reads the O in "2x Orb" as a zero.
+  text = text.replace(/([0-9Il]\s*[xX×])\s*0(?=rb\b)/gi, "$1 O");
   return text.replace(/\s+/g, " ").trim();
 }
 
@@ -60,7 +62,7 @@ export function parseRewardLine(raw: string): ParsedReward {
 }
 
 function matchQuantity(text: string): RegExpMatchArray | null {
-  return text.match(/(?:^|[^A-Za-z0-9])([0-9]{1,2}|[Il])\s*[xX×%]\s*([A-Za-z][A-Za-z' .\-]{2,})/)
+  return text.match(/(?:^|[^A-Za-z0-9])([0-9]{1,2}|[Il])\s*[xX×][\s.]*([A-Za-z][A-Za-z' .\-]{2,})/)
     ?? text.match(/(?:^|[^A-Za-z0-9])([0-9]{1,2})([A-Z][A-Za-z' .\-]{3,})/);
 }
 

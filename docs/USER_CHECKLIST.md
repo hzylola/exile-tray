@@ -4,9 +4,9 @@ This product isn't affiliated with or endorsed by Grinding Gear Games in any way
 
 Do these on the Windows 11 computer where you play. The earlier tests were done on another computer, so these steps still need a real check.
 
-1. Install Exile Tray 0.4.1 from the GitHub Release, using either the Setup exe or the portable exe. One Exile Tray icon should appear near the clock. Awakened PoE Trade and Exiled Exchange 2 will still show their own icons if those apps are running.
+1. Install Exile Tray 0.4.2 from the GitHub Release, using either the Setup exe or the portable exe. One Exile Tray icon should appear near the clock. Awakened PoE Trade and Exiled Exchange 2 will still show their own icons if those apps are running.
 2. Right-click the Exile Tray icon. Confirm the menu has Awakened PoE Trade (PoE 1), Exiled Exchange 2 (PoE 2), Z Trade, Update from poe.ninja, Check for updates, Options, and Quit.
-3. Open Options from that menu. The scan hotkey should be the first setting. Change it, save, and confirm the new key is the one that works in game.
+3. Open Options from that menu. The scan hotkey should be the first setting. Click it, press the new key or combination, and confirm Options says Saved. A function key such as F6 is allowed. A letter alone is rejected. Restart Exile Tray and confirm the new hotkey is still shown.
 4. In Options, choose a league for each game if the league lists have loaded, and choose the currency used to display prices.
 5. If Awakened PoE Trade or Exiled Exchange 2 is missing, click **Download official installer**. Wait until the download finishes. Then click **Run installer** and finish the installer's own windows. Do not use a portable copy of those checkers.
 6. Start Path of Exile. Awakened PoE Trade should open by itself if it was not already open. Close the game. The checker should stay open. Start the game again and confirm the checker still works.

@@ -58,6 +58,30 @@
       "listingCount": null
     },
     {
+      "key": "poe2|Currency|greater-jewellers-orb",
+      "game": "poe2",
+      "category": "Currency",
+      "categoryLabel": "Currency",
+      "kind": "exchange",
+      "name": "Greater Jeweller's Orb",
+      "variant": {
+        "variant": null,
+        "links": null,
+        "baseType": null,
+        "gemLevel": null,
+        "gemQuality": null,
+        "corrupted": null,
+        "mapTier": null
+      },
+      "chaosValue": 0.12,
+      "divineValue": 0.0048,
+      "exaltedValue": 1.78,
+      "primaryValue": 1.78,
+      "primaryCurrency": "exalted",
+      "iconUrl": null,
+      "listingCount": null
+    },
+    {
       "key": "poe2|Currency|divine",
       "game": "poe2",
       "category": "Currency",

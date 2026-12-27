@@ -5,6 +5,7 @@ export interface PanelDetection {
   header: Rect;
   rows: RewardBand[];
   headerScore: number;
+  method: "geometry" | "expected";
 }
 
 export interface RewardBand {
@@ -13,48 +14,85 @@ export interface RewardBand {
   twoLine: boolean;
 }
 
+export interface PanelDetectResult {
+  detection: PanelDetection | null;
+  stage: string;
+}
+
 /**
  * Path of Exile scales this book with window height and anchors it to the left edge.
- * Coordinates below are fractions of window height, then refined against the parchment.
+ * Edges and reward rows are found from contrast inside the capture, not from fixed brightness.
  */
 export function detectRuneshapePanel(image: Raster): PanelDetection | null {
+  return detectRuneshapePanelDetailed(image).detection;
+}
+
+export function detectRuneshapePanelDetailed(image: Raster): PanelDetectResult {
+  const geometric = detectByContrast(image);
+  if (geometric.detection) return geometric;
+  const expected = detectExpectedPanel(image);
+  if (expected.detection) return expected;
+  return { detection: null, stage: geometric.stage };
+}
+
+export function expectedPanelRect(image: Raster): Rect {
+  const left = Math.max(0, Math.round(image.height * 0.042));
+  const top = Math.max(0, Math.round(image.height * 0.068));
+  const width = Math.round(image.height * 0.50);
+  const height = Math.round(image.height * 0.62);
+  return {
+    x: left,
+    y: top,
+    width: Math.min(width, Math.max(0, image.width - left)),
+    height: Math.min(height, Math.max(0, image.height - top)),
+  };
+}
+
+function detectByContrast(image: Raster): PanelDetectResult {
   const { width, height } = image;
-  if (width < 320 || height < 240) return null;
+  if (width < 320 || height < 240) return { detection: null, stage: "image-too-small" };
 
   const leftEdge = findLeftEdge(image);
-  if (leftEdge == null) return null;
+  if (leftEdge == null) return { detection: null, stage: "left-edge" };
   const rightEdge = findRightEdge(image, leftEdge);
-  if (rightEdge == null) return null;
+  if (rightEdge == null) return { detection: null, stage: "right-edge" };
   const left = leftEdge;
   const right = rightEdge;
-
   const panelWidth = right - left;
   const widthOverHeight = panelWidth / height;
-  if (widthOverHeight < 0.40 || widthOverHeight > 0.64) return null;
-  if (left / height > 0.16) return null;
-  if (right / height < 0.42 || right / height > 0.66) return null;
+  if (widthOverHeight < 0.40 || widthOverHeight > 0.64) return { detection: null, stage: "panel-width" };
+  if (left / height > 0.16) return { detection: null, stage: "panel-left" };
+  if (right / height < 0.42 || right / height > 0.66) return { detection: null, stage: "panel-right" };
 
   const topEdge = findTopEdge(image, left, right);
-  if (topEdge == null) return null;
+  if (topEdge == null) return { detection: null, stage: "top-edge" };
   const bottomEdge = findBottomEdge(image, left, right, topEdge);
-  if (bottomEdge == null) return null;
-  const top = topEdge;
-  const bottom = bottomEdge;
-  if (bottom - top < height * 0.28) return null;
+  if (bottomEdge == null) return { detection: null, stage: "bottom-edge" };
+  if (bottomEdge - topEdge < height * 0.28) return { detection: null, stage: "panel-height" };
 
-  const panel: Rect = { x: left, y: top, width: panelWidth, height: bottom - top };
+  const panel: Rect = { x: left, y: topEdge, width: panelWidth, height: bottomEdge - topEdge };
+  return finishPanel(image, panel, "geometry");
+}
+
+function detectExpectedPanel(image: Raster): PanelDetectResult {
+  if (image.width < 320 || image.height < 240) return { detection: null, stage: "image-too-small" };
+  const panel = expectedPanelRect(image);
+  if (panel.width < 40 || panel.height < 40) return { detection: null, stage: "expected-rows" };
+  return finishPanel(image, panel, "expected");
+}
+
+function finishPanel(image: Raster, panel: Rect, method: PanelDetection["method"]): PanelDetectResult {
   const header: Rect = {
-    x: left + Math.round(panelWidth * 0.08),
-    y: top + Math.round(height * 0.008),
-    width: Math.round(panelWidth * 0.84),
-    height: Math.max(12, Math.round(height * 0.055)),
+    x: panel.x + Math.round(panel.width * 0.08),
+    y: panel.y + Math.round(image.height * 0.008),
+    width: Math.round(panel.width * 0.84),
+    height: Math.max(12, Math.round(image.height * 0.055)),
   };
-  const headerScore = parchmentFraction(image, header);
-  if (headerScore < 0.18) return null;
-
+  const headerScore = parchmentFraction(image, header, panel);
+  if (headerScore < 0.12) return { detection: null, stage: method === "expected" ? "expected-header" : "header-parchment" };
   const rows = findRewardBands(image, panel);
-  if (rows.length === 0) return null;
-  return { panel, header, rows, headerScore };
+  if (rows.length === 0) return { detection: null, stage: method === "expected" ? "expected-rows" : "reward-rows" };
+  return { detection: { panel, header, rows, headerScore, method }, stage: method };
 }
 
 function findLeftEdge(image: Raster): number | null {
@@ -62,10 +100,16 @@ function findLeftEdge(image: Raster): number | null {
   const y0 = Math.round(height * 0.14);
   const y1 = Math.round(height * 0.42);
   const limit = Math.min(image.width - 2, Math.round(height * 0.18));
+  const medians = columnMedians(image, 0, limit + 8, y0, y1);
+  const margin = percentile(medians.slice(0, Math.max(4, Math.round(height * 0.02))), 0.4);
+  const interior = percentile(medians.slice(Math.round(limit * 0.35)), 0.7);
+  if (interior - margin < 12) return null;
+  const rise = margin + Math.max(10, (interior - margin) * 0.38);
   for (let x = 0; x < limit; x++) {
-    if (columnMedian(image, x, y0, y1) >= 105 && columnMedian(image, Math.min(image.width - 1, x + 6), y0, y1) >= 115) {
+    if (medians[x] >= rise && medians[Math.min(medians.length - 1, x + 6)] >= rise) {
       let edge = x;
-      while (edge > 0 && columnMedian(image, edge - 1, y0, y1) >= 70) edge -= 1;
+      const floor = margin + Math.max(6, (interior - margin) * 0.22);
+      while (edge > 0 && medians[edge - 1] >= floor) edge -= 1;
       return edge;
     }
   }
@@ -78,14 +122,35 @@ function findRightEdge(image: Raster, left: number): number | null {
   const y1 = Math.round(height * 0.42);
   const start = Math.min(width - 3, left + Math.round(height * 0.38));
   const end = Math.min(width - 2, left + Math.round(height * 0.70));
+  const interior = percentile(columnMedians(image, left + 8, Math.max(left + 9, start), y0, y1), 0.55);
+  const outside = percentile(
+    columnMedians(image, Math.min(width - 2, end), Math.min(width - 1, end + Math.round(height * 0.04)), y0, y1),
+    0.4,
+  );
+  if (interior - outside < 12) return null;
+  const recent: number[] = [];
   let lastBright = start;
+  const ahead = Math.max(10, Math.round(height * 0.02));
   for (let x = start; x <= end; x++) {
     const median = columnMedian(image, x, y0, y1);
-    if (median >= 100) lastBright = x;
-    else if (x > lastBright + 2 && median < 90) {
-      const next = columnMedian(image, Math.min(width - 1, x + 4), y0, y1);
-      if (next < 95) return lastBright + 1;
+    const panelLevel = recent.length ? percentile(recent, 0.5) : interior;
+    const drop = Math.max(outside + 10, panelLevel * 0.56);
+    if (median >= drop) {
+      lastBright = x;
+      recent.push(median);
+      if (recent.length > 8) recent.shift();
+      continue;
     }
+    if (x <= lastBright + 1) continue;
+    const recover = Math.max(drop + 12, panelLevel * 0.74);
+    let recovered = false;
+    for (let look = x + 1; look <= Math.min(width - 1, x + ahead); look++) {
+      if (columnMedian(image, look, y0, y1) >= recover) {
+        recovered = true;
+        break;
+      }
+    }
+    if (!recovered) return lastBright + 1;
   }
   return lastBright > start ? lastBright + 1 : null;
 }
@@ -94,8 +159,13 @@ function findTopEdge(image: Raster, left: number, right: number): number | null 
   const limit = Math.round(image.height * 0.22);
   const x0 = left + Math.round((right - left) * 0.2);
   const x1 = right - Math.round((right - left) * 0.15);
+  const medians = rowMedians(image, 0, limit, x0, x1);
+  const margin = percentile(medians.slice(0, Math.max(3, Math.round(image.height * 0.02))), 0.4);
+  const interior = percentile(medians.slice(Math.round(limit * 0.45)), 0.7);
+  if (interior - margin < 10) return null;
+  const rise = margin + Math.max(8, (interior - margin) * 0.32);
   for (let y = 0; y < limit; y++) {
-    if (rowMedian(image, y, x0, x1) >= 95) return y;
+    if (medians[y] >= rise) return y;
   }
   return null;
 }
@@ -103,11 +173,19 @@ function findTopEdge(image: Raster, left: number, right: number): number | null 
 function findBottomEdge(image: Raster, left: number, right: number, top: number): number | null {
   const x0 = left + Math.round((right - left) * 0.18);
   const x1 = right - Math.round((right - left) * 0.12);
+  const sampleTop = Math.min(image.height - 1, top + Math.round(image.height * 0.18));
+  const sampleBottom = Math.min(image.height - 1, top + Math.round(image.height * 0.48));
+  const interior = percentile(rowMedians(image, sampleTop, sampleBottom, x0, x1), 0.55);
+  const belowTop = Math.min(image.height - 1, top + Math.round(image.height * 0.74));
+  const belowBottom = Math.min(image.height - 1, belowTop + Math.round(image.height * 0.08));
+  const outside = percentile(rowMedians(image, belowTop, Math.max(belowTop, belowBottom), x0, x1), 0.4);
+  if (interior - outside < 10) return null;
+  const floor = outside + Math.max(10, (interior - outside) * 0.34);
   let last = top;
   let darkRun = 0;
   const start = Math.min(image.height - 1, top + Math.round(image.height * 0.2));
   for (let y = start; y < image.height; y++) {
-    if (rowMedian(image, y, x0, x1) >= 88) {
+    if (rowMedian(image, y, x0, x1) >= floor) {
       last = y;
       darkRun = 0;
     } else {
@@ -118,14 +196,21 @@ function findBottomEdge(image: Raster, left: number, right: number, top: number)
   return last > top ? last + 1 : null;
 }
 
-function findRewardBands(image: Raster, panel: Rect): RewardBand[] {
+export function findRewardBands(image: Raster, panel: Rect): RewardBand[] {
   const headerBottom = panel.y + Math.round(image.height * 0.048);
   const searchBottom = Math.min(image.height - 1, panel.y + panel.height - Math.round(image.height * 0.02));
   const x0 = panel.x + Math.round(panel.width * 0.22);
-  const x1 = panel.x + Math.round(panel.width * 0.9);
+  const x1 = Math.min(image.width - 1, panel.x + Math.round(panel.width * 0.9));
+  if (x1 <= x0 || searchBottom <= headerBottom) return [];
+  const rowValues: number[] = [];
+  for (let y = headerBottom; y <= searchBottom; y++) rowValues.push(rowMedian(image, y, x0, x1));
+  const gap = percentile(rowValues, 0.12);
+  const peak = percentile(rowValues, 0.93);
+  if (peak - gap < 16) return [];
+  const threshold = gap + (peak - gap) * 0.42;
   const bright: boolean[] = [];
   for (let y = headerBottom; y <= searchBottom; y++) {
-    bright[y] = brightFraction(image, y, x0, x1) >= 0.42;
+    bright[y] = rowMedian(image, y, x0, x1) >= threshold || brightFraction(image, y, x0, x1, threshold) >= 0.4;
   }
 
   const raw: Array<{ y0: number; y1: number }> = [];
@@ -145,10 +230,9 @@ function findRewardBands(image: Raster, panel: Rect): RewardBand[] {
   const twoLineMax = Math.round(image.height * 0.085);
   for (const band of raw) {
     const prev = merged[merged.length - 1];
-    const gap = prev ? band.y0 - prev.y1 : 99;
+    const gapRows = prev ? band.y0 - prev.y1 : 99;
     const combined = prev ? band.y1 - prev.y0 + 1 : 0;
-    // A five-rune reward uses two parchment lines with a darker seam between them.
-    if (prev && gap <= joinGap && combined <= twoLineMax) prev.y1 = band.y1;
+    if (prev && gapRows <= joinGap && combined <= twoLineMax) prev.y1 = band.y1;
     else merged.push({ ...band });
   }
 
@@ -171,7 +255,6 @@ function findRewardBands(image: Raster, panel: Rect): RewardBand[] {
     const height = band.y1 - band.y0 + 1;
     const twoLine = height >= singleHeight * 1.5;
     const textTop = twoLine ? band.y0 + Math.floor(height * 0.48) : band.y0;
-    // Single-line rewards start farther left. Five-rune rows put the reward on the lower line, farther right.
     const textLeftFrac = twoLine ? 0.42 : 0.3;
     const textBox: Rect = {
       x: panel.x + Math.round(panel.width * textLeftFrac),
@@ -185,6 +268,18 @@ function findRewardBands(image: Raster, panel: Rect): RewardBand[] {
       twoLine,
     };
   });
+}
+
+function columnMedians(image: Raster, x0: number, x1: number, y0: number, y1: number): number[] {
+  const values: number[] = [];
+  for (let x = x0; x <= x1; x++) values.push(columnMedian(image, x, y0, y1));
+  return values;
+}
+
+function rowMedians(image: Raster, y0: number, y1: number, x0: number, x1: number): number[] {
+  const values: number[] = [];
+  for (let y = y0; y <= y1; y++) values.push(rowMedian(image, y, x0, x1));
+  return values;
 }
 
 function columnMedian(image: Raster, x: number, y0: number, y1: number): number {
@@ -203,31 +298,40 @@ function rowMedian(image: Raster, y: number, x0: number, x1: number): number {
   return values[Math.floor(values.length / 2)] ?? 0;
 }
 
-function brightFraction(image: Raster, y: number, x0: number, x1: number): number {
+function brightFraction(image: Raster, y: number, x0: number, x1: number, threshold: number): number {
   let bright = 0;
   let total = 0;
   for (let x = x0; x <= x1; x += 2) {
     total += 1;
-    if (luminance(image, x, y) >= 158) bright += 1;
+    if (luminance(image, x, y) >= threshold) bright += 1;
   }
   return total ? bright / total : 0;
 }
 
-function parchmentFraction(image: Raster, rect: Rect): number {
+function parchmentFraction(image: Raster, rect: Rect, panel: Rect): number {
+  const samples: number[] = [];
+  const x1 = Math.min(image.width - 1, panel.x + panel.width);
+  const y1 = Math.min(image.height - 1, panel.y + Math.round(panel.height * 0.35));
+  for (let y = Math.max(0, panel.y); y < y1; y += 3) {
+    for (let x = Math.max(0, panel.x); x < x1; x += 3) samples.push(luminance(image, x, y));
+  }
+  const floor = percentile(samples, 0.35);
   let hit = 0;
   let total = 0;
-  const x1 = Math.min(image.width - 1, rect.x + rect.width);
-  const y1 = Math.min(image.height - 1, rect.y + rect.height);
-  for (let y = Math.max(0, rect.y); y < y1; y += 2) {
-    for (let x = Math.max(0, rect.x); x < x1; x += 2) {
+  const hx1 = Math.min(image.width - 1, rect.x + rect.width);
+  const hy1 = Math.min(image.height - 1, rect.y + rect.height);
+  for (let y = Math.max(0, rect.y); y < hy1; y += 2) {
+    for (let x = Math.max(0, rect.x); x < hx1; x += 2) {
       total += 1;
-      const i = (y * image.width + x) * 4;
-      const r = image.data[i];
-      const g = image.data[i + 1];
-      const b = image.data[i + 2];
-      const lum = (r + g + b) / 3;
-      if (lum > 110 && r > 100 && g > 85 && r + 6 >= g && g + 16 >= b) hit += 1;
+      if (luminance(image, x, y) >= floor) hit += 1;
     }
   }
   return total ? hit / total : 0;
+}
+
+function percentile(values: number[], fraction: number): number {
+  if (!values.length) return 0;
+  const sorted = [...values].sort((a, b) => a - b);
+  const index = Math.max(0, Math.min(sorted.length - 1, Math.round((sorted.length - 1) * fraction)));
+  return sorted[index] ?? 0;
 }

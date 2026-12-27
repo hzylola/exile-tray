@@ -52,6 +52,7 @@ export class PriceOverlay {
     timeoutSeconds: number,
   ): void {
     const window = this.ensureWindow();
+    // Capture coordinates are physical pixels. Electron window bounds are DIP.
     const dip = screen.screenToDipRect(null, {
       x: capture.x,
       y: capture.y,
@@ -80,20 +81,25 @@ export class PriceOverlay {
   showStatus(message: string, timeoutSeconds: number): void {
     const point = screen.getCursorScreenPoint();
     const display = screen.getDisplayNearestPoint(point);
-    this.showBadges(
-      {
-        x: display.bounds.x,
-        y: display.bounds.y,
-        width: display.bounds.width,
-        height: display.bounds.height,
-      },
-      display.bounds.width,
-      display.bounds.height,
-      false,
-      message,
-      [],
-      timeoutSeconds,
-    );
+    // display.bounds are already DIP, so place the status window directly.
+    const window = this.ensureWindow();
+    window.setBounds({
+      x: Math.round(display.bounds.x),
+      y: Math.round(display.bounds.y),
+      width: Math.round(display.bounds.width),
+      height: Math.round(display.bounds.height),
+    });
+    window.setIgnoreMouseEvents(true, { forward: true });
+    window.showInactive();
+    window.webContents.send("overlay:update", {
+      imageWidth: display.bounds.width,
+      imageHeight: display.bounds.height,
+      found: false,
+      status: message,
+      badges: [],
+    });
+    if (this.hideTimer) clearTimeout(this.hideTimer);
+    this.hideTimer = setTimeout(() => this.hide(), Math.max(3, timeoutSeconds) * 1000);
   }
 
   destroy(): void {

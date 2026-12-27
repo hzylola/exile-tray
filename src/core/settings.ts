@@ -1,4 +1,4 @@
-import { DEFAULT_HOTKEY, parseHotkey } from "./hotkey.js";
+import { DEFAULT_HOTKEY, validateHotkey } from "./hotkey.js";
 import { DisplayCurrency, sanitizeDisplayCurrency } from "./prices/displayCurrency.js";
 import { DEFAULT_PRICE_REFRESH_HOURS, sanitizeRefreshHours } from "./prices/refreshPolicy.js";
 
@@ -39,7 +39,8 @@ export function normalizeBaseUrl(url: string): string {
 
 export function sanitizeSettings(input: Partial<AppSettings> | null | undefined): AppSettings {
   const merged: AppSettings = { ...DEFAULT_SETTINGS, ...(input ?? {}) };
-  const hotkey = parseHotkey(merged.hotkey) ? merged.hotkey.trim() : DEFAULT_HOTKEY;
+  const checked = validateHotkey(String(merged.hotkey ?? ""));
+  const hotkey = checked.ok && checked.hotkey ? checked.hotkey : DEFAULT_HOTKEY;
   const refresh = Number(merged.refreshMinutes);
   const timeout = Number(merged.overlayTimeoutSeconds);
   return {

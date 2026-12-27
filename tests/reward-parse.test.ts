@@ -16,6 +16,8 @@ describe("reward line parsing", () => {
     expect(parseRewardLine("2x Gemcutter's Prism")).toMatchObject({ quantity: 2, name: "Gemcutter's Prism", tradeable: true });
     expect(parseRewardLine("Uncut Spirit Gem")).toMatchObject({ quantity: 1, name: "Uncut Spirit Gem", tradeable: true });
     expect(parseRewardLine("3x Greater Exalted Orb")).toMatchObject({ quantity: 3, name: "Greater Exalted Orb" });
+    expect(parseRewardLine("2x0rb of Transmutation")).toMatchObject({ quantity: 2, name: "Orb of Transmutation" });
+    expect(parseRewardLine("2x.Glassblower's Bauble")).toMatchObject({ quantity: 2, name: "Glassblower's Bauble" });
   });
 
   it("skips non-tradeable Runeshape lines", () => {

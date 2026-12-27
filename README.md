@@ -8,8 +8,8 @@ This product isn't affiliated with or endorsed by Grinding Gear Games in any way
 
 Download the latest release from [GitHub Releases](https://github.com/hzylola/exile-tray/releases):
 
-- `ExileTray-0.4.1-win-x64.exe` — Setup installer. This build can update itself.
-- `ExileTray-0.4.1-portable.exe` — runs without installing Exile Tray. This build checks for updates and opens the release page. It does not replace itself.
+- `ExileTray-0.4.2-win-x64.exe` — Setup installer. This build can update itself.
+- `ExileTray-0.4.2-portable.exe` — runs without installing Exile Tray. This build checks for updates and opens the release page. It does not replace itself.
 
 Windows SmartScreen may warn because the files are not signed.
 
@@ -30,7 +30,7 @@ Exile Tray downloads those checkers only from their official GitHub releases.
 - Updates poe.ninja when the app starts, and again from the tray with **Update from poe.ninja**. A scan uses the saved prices, and downloads again only when that copy is older than the refresh interval in Options. The default interval is 24 hours. If a download fails, the saved prices stay in use.
 - Checks GitHub Releases for a newer Exile Tray on startup and every 6 hours. **Check for updates** is in the tray menu.
 - Has one Exile Tray tray icon. Its menu includes the official checker actions that can be triggered without modifying those apps, Z Trade, **Update from poe.ninja**, **Check for updates**, **Options**, and **Quit**.
-- Options includes the scan hotkey, the league for each game, the currency used to display prices, the refresh interval, and plugin management. The default hotkey is Ctrl+Shift+Q.
+- Options includes the scan hotkey, the league for each game, the currency used to display prices, the refresh interval, and plugin management. Click the hotkey and press a combination, a function key, or a numpad key. The new hotkey is saved immediately. Unsaved Options edits stay in the form until Save options. The default hotkey is Ctrl+Shift+Q.
 - In Path of Exile 2, one hotkey press captures the game window once, reads the Runeshape Combinations panel locally, and draws prices from the saved poe.ninja cache.
 - Loads extra plugins from the user plugins folder. See [PLUGINS.md](PLUGINS.md).
 

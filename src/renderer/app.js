@@ -1,8 +1,17 @@
+import { DEFAULT_HOTKEY, hotkeyFromStroke } from "./hotkey.js";
+import { draftFromSettings, draftsEqual, nextOptionsView, shouldRenderOptionsForm } from "./optionsDraft.js";
+
 const api = window.exileTray;
 let state = null;
 let priceGame = "poe1";
 let priceQuery = "";
 let priceCategory = "";
+let optionsView = { dirty: false, mounted: false, draft: null };
+let optionsMessage = "";
+let optionsError = "";
+let hotkeyMessage = "";
+let hotkeyStatusError = "";
+let hotkeyRecording = false;
 
 document.getElementById("disclaimer").textContent =
   "This product isn't affiliated with or endorsed by Grinding Gear Games in any way.";
@@ -221,44 +230,41 @@ function pluginStatusLabel(plugin) {
   return plugin.status;
 }
 
-function renderOptions() {
-  const root = document.getElementById("options");
-  const settings = state?.settings;
-  if (!settings) return;
+function currentOptionsDraft() {
+  if (optionsView.draft) return optionsView.draft;
+  return draftFromSettings(state?.settings || {});
+}
+
+function markOptionsDirty() {
+  const draft = readOptionsForm();
+  const saved = draftFromSettings(state?.settings || {});
+  optionsView = { dirty: !draftsEqual(draft, saved), mounted: true, draft };
+  optionsMessage = "";
+  optionsError = "";
+}
+
+function readOptionsForm() {
+  const value = (id) => document.getElementById(id)?.value ?? "";
+  return {
+    checkerPathPoe1: value("path-poe1"),
+    checkerPathPoe2: value("path-poe2"),
+    startWithWindows: Boolean(document.getElementById("start-windows")?.checked),
+    hotkey: optionsView.draft?.hotkey || state?.settings?.hotkey || DEFAULT_HOTKEY,
+    ninjaBaseUrl: value("ninja-url"),
+    contact: value("contact"),
+    priceRefreshHours: value("refresh-hours"),
+    overlayTimeoutSeconds: value("overlay-timeout"),
+    leaguePoe1: value("league-poe1"),
+    leaguePoe2: value("league-poe2"),
+    displayCurrency: value("display-currency") || "auto",
+  };
+}
+
+function renderPluginList() {
+  const list = document.getElementById("plugin-list");
+  if (!list) return;
   const plugins = state.plugins || [];
-  root.innerHTML = `
-    <div class="card" id="hotkey-card">
-      <strong>Hotkey</strong>
-      <label for="hotkey">Scan hotkey</label>
-      <input id="hotkey" type="text" value="${escapeAttr(settings.hotkey)}" />
-      <p class="muted">This is the key that reads the reward panel once. Default is Ctrl+Shift+Q. Ctrl+Q is a Path of Exile 2 skill key. The hotkey is active only while a game window is focused.</p>
-    </div>
-    <div class="card">
-      <strong>Prices</strong>
-      <label for="league-poe1">Path of Exile league</label>
-      <select id="league-poe1">${leagueOptions("poe1", settings.leaguePoe1)}</select>
-      <label for="league-poe2">Path of Exile 2 league</label>
-      <select id="league-poe2">${leagueOptions("poe2", settings.leaguePoe2)}</select>
-      <label for="display-currency">Currency used to display prices</label>
-      <select id="display-currency">
-        <option value="auto" ${settings.displayCurrency === "auto" ? "selected" : ""}>Auto</option>
-        <option value="divine" ${settings.displayCurrency === "divine" ? "selected" : ""}>Divine</option>
-        <option value="exalted" ${settings.displayCurrency === "exalted" ? "selected" : ""}>Exalted</option>
-        <option value="chaos" ${settings.displayCurrency === "chaos" ? "selected" : ""}>Chaos</option>
-      </select>
-      <label for="refresh-hours">Hours before a scan may download prices again</label>
-      <input id="refresh-hours" type="text" value="${escapeAttr(String(settings.priceRefreshHours ?? 24))}" />
-      <p class="muted">Exile Tray updates poe.ninja when it starts. A scan uses the saved prices, and downloads again only when that copy is older than this interval. If a download fails, the saved prices stay in use. The interval can be from 1 to 168 hours.</p>
-      <label for="ninja-url">poe.ninja address</label>
-      <input id="ninja-url" type="text" value="${escapeAttr(settings.ninjaBaseUrl)}" />
-      <label for="contact">Contact name or email for poe.ninja</label>
-      <input id="contact" type="text" value="${escapeAttr(settings.contact)}" />
-    </div>
-    <div class="card">
-      <strong>Plugins</strong>
-      <p class="muted">Each plugin can be turned off or removed without changing the others. Removing Awakened PoE Trade or Exiled Exchange 2 only stops Exile Tray from managing that official app. It does not uninstall it.</p>
-      <div id="plugin-list">
-        ${plugins.map((plugin) => `
+  list.innerHTML = plugins.map((plugin) => `
           <div class="plugin-row">
             <div>
               <strong>${escapeHtml(plugin.manifest.name)}</strong>
@@ -273,48 +279,108 @@ function renderOptions() {
                    ${catalogUpdateButton(plugin)}`}
             </div>
           </div>
-        `).join("")}
+        `).join("");
+  bindPluginButtons(list);
+}
+
+function renderOptions(force = false) {
+  const root = document.getElementById("options");
+  const settings = state?.settings;
+  if (!settings) return;
+  optionsView = nextOptionsView(optionsView, draftFromSettings(settings));
+  const keepForm = hotkeyRecording || !shouldRenderOptionsForm(optionsView);
+  if (!force && keepForm && root.querySelector("#hotkey-card")) {
+    renderPluginList();
+    const catalogNote = document.getElementById("catalog-note");
+    if (catalogNote) catalogNote.textContent = state.catalogError ? `Plugin catalog: ${state.catalogError}. Installed plugins are still used.` : "";
+    refreshHotkeyStatus();
+    return;
+  }
+  const draft = optionsView.draft || draftFromSettings(settings);
+  optionsView.mounted = true;
+  root.innerHTML = `
+    <div class="card" id="hotkey-card">
+      <strong>Hotkey</strong>
+      <label for="hotkey-recorder">Scan hotkey</label>
+      <div class="row">
+        <button type="button" id="hotkey-recorder" class="hotkey-recorder">${escapeHtml(hotkeyRecording ? "Press a key…" : draft.hotkey)}</button>
+        <button type="button" id="hotkey-reset">Reset to default</button>
+        <button type="button" class="primary" id="save-hotkey">Save hotkey</button>
       </div>
+      <p class="muted">Click the hotkey, then press the key or combination you want. Ctrl, Shift, and Alt combinations work, and so do F1–F24 and numpad keys. A letter or number alone is rejected because it would block typing. Escape cancels recording. The key is read from the physical key, so a Hebrew layout still records the same key. Default is Ctrl+Shift+Q. Ctrl+Q is a Path of Exile 2 skill key. The hotkey is active only while a game window is focused.</p>
+      <p id="hotkey-status" class="${hotkeyStatusError ? "bad" : "good"}">${escapeHtml(hotkeyStatusError || hotkeyMessage || state.hotkeyError || "")}</p>
+    </div>
+    <div class="card">
+      <strong>Prices</strong>
+      <label for="league-poe1">Path of Exile league</label>
+      <select id="league-poe1">${leagueOptions("poe1", draft.leaguePoe1)}</select>
+      <label for="league-poe2">Path of Exile 2 league</label>
+      <select id="league-poe2">${leagueOptions("poe2", draft.leaguePoe2)}</select>
+      <label for="display-currency">Currency used to display prices</label>
+      <select id="display-currency">
+        <option value="auto" ${draft.displayCurrency === "auto" ? "selected" : ""}>Auto</option>
+        <option value="divine" ${draft.displayCurrency === "divine" ? "selected" : ""}>Divine</option>
+        <option value="exalted" ${draft.displayCurrency === "exalted" ? "selected" : ""}>Exalted</option>
+        <option value="chaos" ${draft.displayCurrency === "chaos" ? "selected" : ""}>Chaos</option>
+      </select>
+      <label for="refresh-hours">Hours before a scan may download prices again</label>
+      <input id="refresh-hours" type="text" value="${escapeAttr(draft.priceRefreshHours)}" />
+      <p class="muted">Exile Tray updates poe.ninja when it starts. A scan uses the saved prices, and downloads again only when that copy is older than this interval. If a download fails, the saved prices stay in use. The interval can be from 1 to 168 hours.</p>
+      <label for="ninja-url">poe.ninja address</label>
+      <input id="ninja-url" type="text" value="${escapeAttr(draft.ninjaBaseUrl)}" />
+      <label for="contact">Contact name or email for poe.ninja</label>
+      <input id="contact" type="text" value="${escapeAttr(draft.contact)}" />
+    </div>
+    <div class="card">
+      <strong>Plugins</strong>
+      <p class="muted">Each plugin can be turned off or removed without changing the others. Removing Awakened PoE Trade or Exiled Exchange 2 only stops Exile Tray from managing that official app. It does not uninstall it.</p>
+      <div id="plugin-list"></div>
       <div class="row"><button id="open-plugins">Open plugins folder</button></div>
       <p class="muted">User plugins are loaded from ${escapeHtml(state.pluginsDir || "the plugins folder")}. Z Trade plugins can also be installed and updated from the Exile Tray catalog. See PLUGINS.md for the plugin format.</p>
-      ${state.catalogError ? `<p class="muted">Plugin catalog: ${escapeHtml(state.catalogError)}. Installed plugins are still used.</p>` : ""}
+      <p class="muted" id="catalog-note">${state.catalogError ? `Plugin catalog: ${escapeHtml(state.catalogError)}. Installed plugins are still used.` : ""}</p>
       <div class="row"><button id="check-updates">Check for updates</button></div>
     </div>
     <div class="card">
       <strong>Checkers and overlay</strong>
       <label>Awakened PoE Trade program</label>
-      <div class="row"><input id="path-poe1" type="text" value="${escapeAttr(settings.checkerPathPoe1)}" /><button data-browse="poe1">Browse</button></div>
+      <div class="row"><input id="path-poe1" type="text" value="${escapeAttr(draft.checkerPathPoe1)}" /><button data-browse="poe1">Browse</button></div>
       <label>Exiled Exchange 2 program</label>
-      <div class="row"><input id="path-poe2" type="text" value="${escapeAttr(settings.checkerPathPoe2)}" /><button data-browse="poe2">Browse</button></div>
-      <label><input id="start-windows" type="checkbox" ${settings.startWithWindows ? "checked" : ""} /> Start with Windows</label>
+      <div class="row"><input id="path-poe2" type="text" value="${escapeAttr(draft.checkerPathPoe2)}" /><button data-browse="poe2">Browse</button></div>
+      <label><input id="start-windows" type="checkbox" ${draft.startWithWindows ? "checked" : ""} /> Start with Windows</label>
       <label for="overlay-timeout">Seconds to keep reward prices on screen</label>
-      <input id="overlay-timeout" type="text" value="${escapeAttr(String(settings.overlayTimeoutSeconds ?? 12))}" />
+      <input id="overlay-timeout" type="text" value="${escapeAttr(draft.overlayTimeoutSeconds)}" />
       <p class="muted">The hotkey reads the Runeshape Combinations panel once. Escape, the same hotkey, or this timer hides the prices.</p>
-      <div class="row"><button class="primary" id="save-settings">Save options</button></div>
+      <div class="row"><button class="primary" id="save-settings">Save options</button><span id="save-status" class="${optionsError ? "bad" : "good"}">${escapeHtml(optionsError || optionsMessage)}</span></div>
     </div>
   `;
+  renderPluginList();
+  root.querySelectorAll("input, select").forEach((field) => {
+    field.addEventListener("input", markOptionsDirty);
+    field.addEventListener("change", markOptionsDirty);
+  });
   root.querySelectorAll("[data-browse]").forEach((button) => {
     button.addEventListener("click", async () => {
       const chosen = await api.browseChecker(button.dataset.browse);
       if (!chosen) return;
       document.getElementById(button.dataset.browse === "poe1" ? "path-poe1" : "path-poe2").value = chosen;
+      markOptionsDirty();
     });
   });
-  root.querySelector("#save-settings").addEventListener("click", async () => {
-    await api.saveSettings({
-      checkerPathPoe1: document.getElementById("path-poe1").value,
-      checkerPathPoe2: document.getElementById("path-poe2").value,
-      startWithWindows: document.getElementById("start-windows").checked,
-      hotkey: document.getElementById("hotkey").value,
-      ninjaBaseUrl: document.getElementById("ninja-url").value,
-      contact: document.getElementById("contact").value,
-      priceRefreshHours: Number(document.getElementById("refresh-hours").value),
-      overlayTimeoutSeconds: Number(document.getElementById("overlay-timeout").value),
-      leaguePoe1: document.getElementById("league-poe1").value,
-      leaguePoe2: document.getElementById("league-poe2").value,
-      displayCurrency: document.getElementById("display-currency").value,
-    });
+  root.querySelector("#hotkey-recorder").addEventListener("click", () => startHotkeyRecording());
+  root.querySelector("#hotkey-reset").addEventListener("click", () => {
+    void applyHotkey(DEFAULT_HOTKEY);
   });
+  root.querySelector("#save-hotkey").addEventListener("click", () => {
+    void applyHotkey(currentOptionsDraft().hotkey);
+  });
+  root.querySelector("#save-settings").addEventListener("click", () => {
+    void saveOptions();
+  });
+  root.querySelector("#open-plugins").addEventListener("click", () => api.openPluginsFolder());
+  root.querySelector("#check-updates").addEventListener("click", () => api.checkForUpdates());
+}
+
+function bindPluginButtons(root) {
   root.querySelectorAll("[data-toggle]").forEach((button) => {
     button.addEventListener("click", async () => {
       await api.setPluginEnabled(button.dataset.toggle, button.dataset.enabled === "1");
@@ -330,13 +396,89 @@ function renderOptions() {
       await api.restorePlugin(button.dataset.restore);
     });
   });
-  root.querySelector("#open-plugins").addEventListener("click", () => api.openPluginsFolder());
-  root.querySelector("#check-updates").addEventListener("click", () => api.checkForUpdates());
   root.querySelectorAll("[data-install]").forEach((button) => {
     button.addEventListener("click", async () => {
       await api.installPlugin(button.dataset.install);
     });
   });
+}
+
+function refreshHotkeyStatus() {
+  if (hotkeyRecording) return;
+  const status = document.getElementById("hotkey-status");
+  if (!status) return;
+  const text = hotkeyStatusError || hotkeyMessage || state?.hotkeyError || "";
+  status.className = hotkeyStatusError || state?.hotkeyError ? "bad" : "good";
+  status.textContent = text;
+}
+
+function startHotkeyRecording() {
+  hotkeyRecording = true;
+  hotkeyStatusError = "";
+  hotkeyMessage = "Press the new hotkey. Escape cancels.";
+  const button = document.getElementById("hotkey-recorder");
+  if (button) button.textContent = "Press a key…";
+  const status = document.getElementById("hotkey-status");
+  if (status) {
+    status.className = "muted";
+    status.textContent = hotkeyMessage;
+  }
+}
+
+function stopHotkeyRecording() {
+  hotkeyRecording = false;
+  const button = document.getElementById("hotkey-recorder");
+  if (button) button.textContent = currentOptionsDraft().hotkey;
+}
+
+async function applyHotkey(hotkey) {
+  const result = await api.saveSettings({ hotkey });
+  if (!result?.ok) {
+    hotkeyStatusError = result?.error || "The hotkey could not be saved.";
+    hotkeyMessage = "";
+    renderOptions(true);
+    return;
+  }
+  optionsView = { dirty: optionsView.dirty, mounted: true, draft: { ...currentOptionsDraft(), hotkey: result.settings.hotkey } };
+  const saved = draftFromSettings(result.settings);
+  const draft = readOptionsForm();
+  draft.hotkey = result.settings.hotkey;
+  optionsView = { dirty: !draftsEqual({ ...draft, hotkey: result.settings.hotkey }, saved), mounted: true, draft };
+  hotkeyStatusError = result.hotkeyError || "";
+  hotkeyMessage = hotkeyStatusError ? "" : "Saved";
+  renderOptions(true);
+}
+
+async function saveOptions() {
+  const draft = readOptionsForm();
+  const result = await api.saveSettings({
+    checkerPathPoe1: draft.checkerPathPoe1,
+    checkerPathPoe2: draft.checkerPathPoe2,
+    startWithWindows: draft.startWithWindows,
+    hotkey: draft.hotkey,
+    ninjaBaseUrl: draft.ninjaBaseUrl,
+    contact: draft.contact,
+    priceRefreshHours: Number(draft.priceRefreshHours),
+    overlayTimeoutSeconds: Number(draft.overlayTimeoutSeconds),
+    leaguePoe1: draft.leaguePoe1,
+    leaguePoe2: draft.leaguePoe2,
+    displayCurrency: draft.displayCurrency,
+  });
+  if (!result?.ok) {
+    optionsError = result?.error || "Options could not be saved.";
+    optionsMessage = "";
+    optionsView = { dirty: true, mounted: true, draft };
+    renderOptions(true);
+    return;
+  }
+  optionsView = { dirty: false, mounted: true, draft: draftFromSettings(result.settings) };
+  optionsError = result.hotkeyError || "";
+  optionsMessage = optionsError ? "" : "Saved";
+  if (result.hotkeyError) {
+    hotkeyStatusError = result.hotkeyError;
+    hotkeyMessage = "";
+  }
+  renderOptions(true);
 }
 
 function catalogUpdateButton(plugin) {
@@ -369,21 +511,50 @@ function escapeAttr(value) {
   return escapeHtml(value);
 }
 
-function optionsAreBeingEdited() {
-  const active = document.activeElement;
-  if (!document.getElementById("options").classList.contains("active")) return false;
-  return Boolean(active && (active.tagName === "INPUT" || active.tagName === "SELECT"));
-}
-
 function render() {
   renderStatus();
   renderPrices();
-  if (!optionsAreBeingEdited()) renderOptions();
+  renderOptions();
   if (!document.getElementById("later").dataset.ready) {
     renderLater();
     document.getElementById("later").dataset.ready = "1";
   }
 }
+
+document.addEventListener("keydown", (event) => {
+  if (!hotkeyRecording) return;
+  if (event.repeat) return;
+  event.preventDefault();
+  event.stopPropagation();
+  const result = hotkeyFromStroke({
+    code: event.code,
+    ctrlKey: event.ctrlKey,
+    shiftKey: event.shiftKey,
+    altKey: event.altKey,
+    metaKey: event.metaKey,
+  });
+  if (result.pending) return;
+  if (result.cancel) {
+    stopHotkeyRecording();
+    hotkeyMessage = "";
+    hotkeyStatusError = "";
+    const status = document.getElementById("hotkey-status");
+    if (status) status.textContent = "";
+    return;
+  }
+  if (!result.ok || !result.hotkey) {
+    hotkeyStatusError = result.error || "That key cannot be used as the scan hotkey.";
+    hotkeyMessage = "";
+    const status = document.getElementById("hotkey-status");
+    if (status) {
+      status.className = "bad";
+      status.textContent = hotkeyStatusError;
+    }
+    return;
+  }
+  stopHotkeyRecording();
+  void applyHotkey(result.hotkey);
+}, true);
 
 api.getState().then((next) => {
   state = next;
@@ -393,7 +564,7 @@ api.onState((next) => {
   state = next;
   renderStatus();
   if (document.getElementById("prices").classList.contains("active")) renderPrices();
-  if (document.getElementById("options").classList.contains("active") && !optionsAreBeingEdited()) renderOptions();
+  if (document.getElementById("options").classList.contains("active")) renderOptions();
 });
 api.onTab((tab) => {
   showTab(tab === "settings" ? "options" : tab);

@@ -60,3 +60,4 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 }
 .plugin-row:first-child { border-top: 0; }
 #hotkey-card { border-color: var(--accent); }
+.hotkey-recorder { min-width: 180px; border-color: var(--accent); }

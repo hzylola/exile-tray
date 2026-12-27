@@ -18,7 +18,7 @@ import { Readable } from "node:stream";
 import { decideCheckerActions } from "../core/checkerManager.js";
 import { CHECKERS, pickOfficialSetup, ReleaseAsset } from "../core/checkers.js";
 import { settingsLeagueMessage } from "../core/checkers/trayActions.js";
-import { parseHotkey, shouldRegisterHotkey } from "../core/hotkey.js";
+import { parseHotkey, shouldRegisterHotkey, validateHotkey } from "../core/hotkey.js";
 import { emptyPluginState } from "../core/plugins/state.js";
 import { PluginHost, TrayMenuItem } from "../core/plugins/types.js";
 import { bookUpdatedAt, mergePriceSnapshot, normalizeSnapshot } from "../core/prices/snapshot.js";
@@ -37,6 +37,7 @@ import { PluginCatalogService } from "./pluginCatalog.js";
 import { CATALOG_MANIFESTS } from "../core/plugins/state.js";
 import { captureGameWindow, captureScriptPath, escapeIsDown, escapeScriptPath } from "./capture.js";
 import { initAppLog, logEvent } from "./appLog.js";
+import { formatScanLog, saveFailedCapture } from "./scanDiagnostics.js";
 import { findCheckerBrowserUrl, officialConfigDir, officialOverlayKey } from "./checkerBridge.js";
 import { CheckerLocator, locateScriptPath } from "./checkerLocate.js";
 import { PriceOverlay } from "./overlay.js";
@@ -62,6 +63,7 @@ let prices: PriceSnapshot | null = null;
 let priceError: string | null = null;
 let priceBusy = false;
 let registeredHotkey: string | null = null;
+let hotkeyError: string | null = null;
 let lastNotice = "";
 let hotkeyCaptureUsed = false;
 let hotkeyActive = false;
@@ -177,6 +179,7 @@ function publicState() {
     priceError,
     priceBusy,
     notice: lastNotice,
+    hotkeyError,
     startedByUs: [...startedByUs],
     plugins: pluginRecords(),
     pluginsDir: pluginsDir(),
@@ -475,6 +478,33 @@ function syncHotkey(): void {
   if (registeredHotkey) globalShortcut.unregister(registeredHotkey);
   const ok = globalShortcut.register(parsed.accelerator, onHotkey);
   registeredHotkey = ok ? parsed.accelerator : null;
+  reportHotkeyRegistration(ok);
+}
+
+function reportHotkeyRegistration(ok: boolean): void {
+  if (!ok) {
+    const message = `${settings.hotkey} could not be registered. Another app may already be using it.`;
+    if (hotkeyError !== message) logEvent(message);
+    hotkeyError = message;
+    return;
+  }
+  hotkeyError = null;
+}
+
+/** Check the shortcut while Options is focused, then release it so typing is not swallowed. */
+function probeHotkeyAvailability(): void {
+  const parsed = parseHotkey(settings.hotkey);
+  if (!parsed) {
+    hotkeyError = null;
+    return;
+  }
+  if (registeredHotkey === parsed.accelerator) {
+    hotkeyError = null;
+    return;
+  }
+  const ok = globalShortcut.register(parsed.accelerator, onHotkey);
+  if (ok) globalShortcut.unregister(parsed.accelerator);
+  reportHotkeyRegistration(ok);
 }
 
 function onHotkey(): void {
@@ -541,6 +571,7 @@ async function runRewardScan(): Promise<void> {
     hotkeyCaptureUsed = true;
     const capture = await captureGameWindow(captureScriptPath(app.getAppPath()), title, imagePath);
     const scan = await scanInWorker(imagePath, cached);
+    recordScan(imagePath, scan);
     overlay?.show(capture, scan, settings.overlayTimeoutSeconds);
     startEscapePoll();
     lastNotice = scan.found
@@ -552,6 +583,14 @@ async function runRewardScan(): Promise<void> {
     broadcast();
   } finally {
     scanBusy = false;
+  }
+}
+
+function recordScan(imagePath: string, scan: ScanResult): void {
+  logEvent(formatScanLog(scan));
+  if (!scan.found) {
+    const saved = saveFailedCapture(dataDir(), imagePath);
+    if (saved) logEvent(`Saved the failed capture to ${saved}`);
   }
 }
 
@@ -802,7 +841,13 @@ function makePluginHost(pluginId: string, setTray: (items: TrayMenuItem[]) => vo
         const previous = settings.displayCurrency;
         settings = { ...settings, displayCurrency: displayCurrency === "divine" || displayCurrency === "exalted" || displayCurrency === "chaos" ? displayCurrency : "auto" };
         try {
-          return await scanInWorker(imagePath, priceLines as PriceLine[]);
+          const scan = await scanInWorker(imagePath, priceLines as PriceLine[]);
+          recordScan(imagePath, scan);
+          return scan;
+        } catch (error) {
+          saveFailedCapture(dataDir(), imagePath);
+          logEvent(`scan failed ${error instanceof Error ? error.message : String(error)}`);
+          throw error;
         } finally {
           settings = { ...settings, displayCurrency: previous };
         }
@@ -850,6 +895,13 @@ async function syncCatalogPlugins(): Promise<void> {
 function registerIpc(): void {
   ipcMain.handle("state:get", () => publicState());
   ipcMain.handle("settings:save", (_event, incoming: Partial<AppSettings>) => {
+    if (incoming.hotkey != null) {
+      const checked = validateHotkey(String(incoming.hotkey));
+      if (!checked.ok || !checked.hotkey) {
+        return { ok: false, error: checked.error || "That hotkey cannot be used.", settings, hotkeyError };
+      }
+      incoming = { ...incoming, hotkey: checked.hotkey };
+    }
     const previousUrl = settings.ninjaBaseUrl;
     const previousLeagues = `${settings.leaguePoe1}|${settings.leaguePoe2}`;
     settings = sanitizeSettings({ ...settings, ...incoming });
@@ -868,8 +920,9 @@ function registerIpc(): void {
       requestPrices(["poe1", "poe2"], true);
     }
     syncHotkey();
+    if (!registeredHotkey) probeHotkeyAvailability();
     broadcast();
-    return settings;
+    return { ok: true, settings, hotkeyError, error: null };
   });
   ipcMain.handle("prices:refresh", (_event, game: GameId | "both") => {
     const games: GameId[] = game === "poe2" ? ["poe2"] : game === "poe1" ? ["poe1"] : ["poe1", "poe2"];
