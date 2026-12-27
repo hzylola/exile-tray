@@ -50,14 +50,20 @@ export class WindowsAdapter {
       const parsed = JSON.parse(line) as {
         foregroundTitle?: string | null;
         windows?: Array<{ title?: string; visible?: boolean }>;
-        processes?: string[];
+        processes?: Array<string | { name?: string; path?: string | null }>;
       };
       this.latest = {
         foregroundTitle: parsed.foregroundTitle ?? null,
         windows: (parsed.windows ?? [])
           .filter((window) => typeof window.title === "string")
           .map((window) => ({ title: window.title as string, visible: window.visible !== false })),
-        processes: (parsed.processes ?? []).map((name) => ({ name })),
+        processes: (parsed.processes ?? []).map((entry) => {
+          if (typeof entry === "string") return { name: entry };
+          return {
+            name: entry.name ?? "",
+            path: entry.path || undefined,
+          };
+        }).filter((entry) => entry.name),
       };
     } catch {
       // Keep the previous snapshot if one PowerShell line is incomplete.

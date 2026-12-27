@@ -24,6 +24,24 @@ function checkerName(game) {
   return game === "poe2" ? "Exiled Exchange 2" : "Awakened PoE Trade";
 }
 
+function checkerStatusLabel(pluginStatus, actionType, running) {
+  if (pluginStatus === "removed") return "Removed";
+  if (pluginStatus === "disabled") return "Disabled";
+  if (actionType === "already-running" || (running && actionType !== "leave-idle")) return "Running";
+  if (actionType === "leave-idle") return "Left running while the game is closed";
+  if (actionType === "start") return "Starting";
+  if (actionType === "disabled") return "Disabled";
+  if (actionType === "missing") return "Not installed";
+  if (running) return "Running";
+  return "Idle";
+}
+
+function checkerNeedsInstaller(pluginStatus, actionType, running, path) {
+  if (pluginStatus === "disabled" || pluginStatus === "removed") return false;
+  if (running) return false;
+  return !path || actionType === "missing";
+}
+
 function renderStatus() {
   const root = document.getElementById("status");
   if (!state) {
@@ -44,13 +62,13 @@ function renderStatus() {
   for (const game of ["poe1", "poe2"]) {
     const path = state.paths[game];
     const action = state.decision.actions.find((item) => item.game === game);
-    let status = "Idle";
-    if (action?.type === "already-running") status = "Running";
-    if (action?.type === "leave-idle") status = "Left running while the game is closed";
-    if (action?.type === "start") status = "Starting";
-    if (action?.type === "missing") status = "Not installed";
-    lines.push(`<div class="card"><strong>${checkerName(game)}</strong><p>${gameName(game)} checker: ${status}</p><p class="muted">${path ? path : "Install path not found yet."}</p>`);
-    if (!path || action?.type === "missing") {
+    const pluginId = game === "poe1" ? "awakened-poe-trade" : "exiled-exchange-2";
+    const plugin = (state.plugins || []).find((item) => item.manifest.id === pluginId);
+    const running = action?.type === "already-running" || action?.type === "leave-idle";
+    const status = checkerStatusLabel(plugin?.status, action?.type, running);
+    const pathText = path ? path : (running ? "Running. Install path is not recorded yet." : "Install path not found yet.");
+    lines.push(`<div class="card"><strong>${checkerName(game)}</strong><p>${gameName(game)} checker: ${status}</p><p class="muted">${pathText}</p>`);
+    if (checkerNeedsInstaller(plugin?.status, action?.type, running, path)) {
       lines.push(`<div class="row"><button data-download="${game}">Download official installer</button>`);
       if (state.downloads[game]) {
         lines.push(`<button class="primary" data-run="${game}">Run installer</button>`);

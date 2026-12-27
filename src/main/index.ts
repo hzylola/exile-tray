@@ -16,7 +16,7 @@ import { tmpdir } from "node:os";
 import { pipeline } from "node:stream/promises";
 import { Readable } from "node:stream";
 import { decideCheckerActions } from "../core/checkerManager.js";
-import { candidateInstallPaths, CHECKERS, pickOfficialSetup, ReleaseAsset } from "../core/checkers.js";
+import { CHECKERS, pickOfficialSetup, ReleaseAsset } from "../core/checkers.js";
 import { settingsLeagueMessage } from "../core/checkers/trayActions.js";
 import { parseHotkey, shouldRegisterHotkey } from "../core/hotkey.js";
 import { emptyPluginState } from "../core/plugins/state.js";
@@ -36,7 +36,9 @@ import { AppUpdater } from "./appUpdater.js";
 import { PluginCatalogService } from "./pluginCatalog.js";
 import { CATALOG_MANIFESTS } from "../core/plugins/state.js";
 import { captureGameWindow, captureScriptPath, escapeIsDown, escapeScriptPath } from "./capture.js";
+import { initAppLog, logEvent } from "./appLog.js";
 import { findCheckerBrowserUrl, officialConfigDir, officialOverlayKey } from "./checkerBridge.js";
+import { CheckerLocator, locateScriptPath } from "./checkerLocate.js";
 import { PriceOverlay } from "./overlay.js";
 import { loadPluginState, PluginRuntime } from "./pluginRuntime.js";
 import { WindowsAdapter, watcherScriptPath } from "./windowsAdapter.js";
@@ -52,6 +54,7 @@ let overlay: PriceOverlay | null = null;
 let plugins: PluginRuntime | null = null;
 let catalog: PluginCatalogService | null = null;
 let updater: AppUpdater | null = null;
+let locator: CheckerLocator | null = null;
 let scanBusy = false;
 let escapeTimer: NodeJS.Timeout | null = null;
 let settings: AppSettings;
@@ -134,31 +137,35 @@ function savePrices(): void {
 }
 
 function pluginOn(id: string): boolean {
-  return Boolean(plugins?.isActive(id));
+  if (!plugins) return true;
+  return plugins.isActive(id);
 }
 
 function resolveCheckerPath(game: GameId): string | null {
   const configured = game === "poe1" ? settings.checkerPathPoe1 : settings.checkerPathPoe2;
   if (configured && existsSync(configured)) return configured;
-  const local = process.env.LOCALAPPDATA ?? "";
-  const programFiles = [process.env.ProgramFiles ?? "", process.env["ProgramFiles(x86)"] ?? ""];
-  for (const candidate of candidateInstallPaths(game, local, programFiles)) {
-    if (existsSync(candidate)) return candidate;
-  }
-  return null;
+  return locator?.path(game, adapter?.snapshot().processes ?? []) ?? null;
+}
+
+function checkerEnabled(): { poe1: boolean; poe2: boolean } {
+  return {
+    poe1: pluginOn("awakened-poe-trade"),
+    poe2: pluginOn("exiled-exchange-2"),
+  };
 }
 
 function managedPaths(): { poe1: string | null; poe2: string | null } {
+  const enabled = checkerEnabled();
   return {
-    poe1: pluginOn("awakened-poe-trade") ? resolveCheckerPath("poe1") : null,
-    poe2: pluginOn("exiled-exchange-2") ? resolveCheckerPath("poe2") : null,
+    poe1: enabled.poe1 ? resolveCheckerPath("poe1") : null,
+    poe2: enabled.poe2 ? resolveCheckerPath("poe2") : null,
   };
 }
 
 function publicState() {
   const snapshot = adapter?.snapshot() ?? { windows: [], processes: [], foregroundTitle: null };
   const paths = { poe1: resolveCheckerPath("poe1"), poe2: resolveCheckerPath("poe2") };
-  const decision = decideCheckerActions(snapshot, managedPaths());
+  const decision = decideCheckerActions(snapshot, managedPaths(), checkerEnabled());
   return {
     disclaimer: GGG_DISCLAIMER,
     platform: process.platform,
@@ -631,7 +638,9 @@ function stopEscapePoll(): void {
 function tick(): void {
   try {
     const snapshot = adapter?.snapshot() ?? { windows: [], processes: [], foregroundTitle: null };
-    const decision = decideCheckerActions(snapshot, managedPaths());
+    locator?.rememberRunning("poe1", snapshot.processes);
+    locator?.rememberRunning("poe2", snapshot.processes);
+    const decision = decideCheckerActions(snapshot, managedPaths(), checkerEnabled());
     for (const action of decision.actions) {
       if (action.type === "start") {
         const last = lastStartAt[action.game] ?? 0;
@@ -639,6 +648,7 @@ function tick(): void {
       } else if (action.type === "missing" && !missingNotified.has(action.game)) {
         missingNotified.add(action.game);
         lastNotice = `${CHECKERS[action.game].displayName} is not installed. Open Status to download the official installer.`;
+        logEvent(lastNotice);
         showWindow();
       }
     }
@@ -651,14 +661,26 @@ function tick(): void {
 
 function startChecker(game: GameId, exePath: string): void {
   lastStartAt[game] = Date.now();
-  const child = spawn(exePath, [], {
-    detached: true,
-    stdio: "ignore",
-    cwd: join(exePath, ".."),
-  });
-  child.unref();
-  startedByUs.add(game);
-  lastNotice = `Started ${CHECKERS[game].displayName}.`;
+  logEvent(`Starting ${CHECKERS[game].displayName} from ${exePath}`);
+  try {
+    const child = spawn(exePath, [], {
+      detached: true,
+      stdio: "ignore",
+      cwd: join(exePath, ".."),
+    });
+    child.on("error", (error) => {
+      lastNotice = `Could not start ${CHECKERS[game].displayName}. ${error.message}`;
+      logEvent(lastNotice);
+      broadcast();
+    });
+    child.unref();
+    startedByUs.add(game);
+    lastNotice = `Started ${CHECKERS[game].displayName}.`;
+    logEvent(lastNotice);
+  } catch (error) {
+    lastNotice = `Could not start ${CHECKERS[game].displayName}. ${error instanceof Error ? error.message : String(error)}`;
+    logEvent(lastNotice);
+  }
 }
 
 async function downloadChecker(game: GameId): Promise<string> {
@@ -832,6 +854,7 @@ function registerIpc(): void {
     const previousLeagues = `${settings.leaguePoe1}|${settings.leaguePoe2}`;
     settings = sanitizeSettings({ ...settings, ...incoming });
     saveSettingsFile();
+    locator?.invalidate();
     applyLoginItem();
     if (registeredHotkey) {
       globalShortcut.unregister(registeredHotkey);
@@ -918,6 +941,8 @@ function registerIpc(): void {
     const opened = await shell.openPath(path);
     if (opened) throw new Error(opened);
     lastNotice = "The official installer was started. Finish its windows, then this app will find the checker.";
+    logEvent(`Started the official ${CHECKERS[game].displayName} installer.`);
+    void locator?.refreshExpensive();
     broadcast();
   });
   ipcMain.handle("checker:browse", async (_event, game: GameId) => {
@@ -948,6 +973,14 @@ if (!gotLock) {
     settings = loadSettings();
     process.env.EXILE_APP_ROOT = app.getAppPath();
     mkdirSync(dataDir(), { recursive: true });
+    initAppLog(dataDir());
+    logEvent(`Exile Tray ${VERSION} started.`);
+    locator = new CheckerLocator(
+      join(dataDir(), "detected-checkers.json"),
+      locateScriptPath(app.getAppPath()),
+      (game) => (game === "poe1" ? settings.checkerPathPoe1 : settings.checkerPathPoe2),
+    );
+    void locator.refreshExpensive();
     loadSavedPrices();
     registerIpc();
     createWindow();

@@ -11,6 +11,7 @@ export interface CheckerSpec {
   defaultRelativePaths: string[];
   windowTitle: string;
   configFolder: string;
+  installFolders: string[];
 }
 
 export const CHECKERS: Record<GameId, CheckerSpec> = {
@@ -28,6 +29,7 @@ export const CHECKERS: Record<GameId, CheckerSpec> = {
     ],
     windowTitle: "Path of Exile",
     configFolder: "awakened-poe-trade",
+    installFolders: ["Awakened PoE Trade", "awakened-poe-trade"],
   },
   poe2: {
     game: "poe2",
@@ -43,6 +45,7 @@ export const CHECKERS: Record<GameId, CheckerSpec> = {
     ],
     windowTitle: "Path of Exile 2",
     configFolder: "exiled-exchange-2",
+    installFolders: ["Exiled Exchange 2", "exiled-exchange-2"],
   },
 };
 
@@ -74,25 +77,55 @@ export function pickOfficialSetup(game: GameId, assets: ReleaseAsset[]): Release
   return assets.find((asset) => isOfficialSetupAsset(game, asset.name)) ?? null;
 }
 
+export interface InstallSearchRoots {
+  localAppData: string;
+  programFiles: string[];
+  userProgramFiles?: string;
+}
+
 export function candidateInstallPaths(
   game: GameId,
   localAppData: string,
   programFiles: string[],
+  userProgramFiles = "",
 ): string[] {
+  return installSearchPaths(game, { localAppData, programFiles, userProgramFiles });
+}
+
+export function installSearchPaths(game: GameId, roots: InstallSearchRoots): string[] {
   const spec = CHECKERS[game];
-  const roots = [localAppData, ...programFiles].filter(Boolean);
   const paths: string[] = [];
-  for (const root of roots) {
+  const userPrograms = roots.userProgramFiles || (roots.localAppData ? joinWin(roots.localAppData, "Programs") : "");
+  if (roots.localAppData) {
     for (const relative of spec.defaultRelativePaths) {
-      paths.push(joinWin(root, relative));
+      paths.push(joinWin(roots.localAppData, relative));
+    }
+  }
+  for (const root of [userPrograms, roots.localAppData, ...roots.programFiles].filter(Boolean)) {
+    for (const folder of spec.installFolders) {
+      for (const exe of spec.exeNames) {
+        paths.push(joinWin(root, `${folder}\\${exe}`));
+      }
     }
     for (const exe of spec.exeNames) {
       paths.push(joinWin(root, exe));
     }
   }
-  return paths;
+  return uniquePaths(paths);
 }
 
-function joinWin(root: string, relative: string): string {
+export function joinWin(root: string, relative: string): string {
   return `${root.replace(/[\\/]+$/, "")}\\${relative.replace(/^[\\/]+/, "")}`;
+}
+
+export function uniquePaths(paths: string[]): string[] {
+  const seen = new Set<string>();
+  const unique: string[] = [];
+  for (const path of paths) {
+    const key = path.replace(/\//g, "\\").toLowerCase();
+    if (!path || seen.has(key)) continue;
+    seen.add(key);
+    unique.push(path);
+  }
+  return unique;
 }

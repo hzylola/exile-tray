@@ -6,7 +6,13 @@ export type CheckerAction =
   | { type: "start"; game: GameId; exePath: string }
   | { type: "missing"; game: GameId }
   | { type: "already-running"; game: GameId }
-  | { type: "leave-idle"; game: GameId };
+  | { type: "leave-idle"; game: GameId }
+  | { type: "disabled"; game: GameId };
+
+export interface CheckerEnabled {
+  poe1: boolean;
+  poe2: boolean;
+}
 
 export interface CheckerDecision {
   presence: ReturnType<typeof detectGames>;
@@ -35,6 +41,7 @@ export interface CheckerPaths {
 export function decideCheckerActions(
   snapshot: SystemSnapshot,
   paths: CheckerPaths,
+  enabled: CheckerEnabled = { poe1: true, poe2: true },
 ): CheckerDecision {
   const presence = detectGames(snapshot);
   const actions: CheckerAction[] = [];
@@ -42,6 +49,11 @@ export function decideCheckerActions(
 
   for (const game of ["poe1", "poe2"] as GameId[]) {
     const running = isCheckerRunning(game, snapshot.processes);
+    if (!enabled[game]) {
+      if (open.has(game)) actions.push({ type: "disabled", game });
+      else if (running) actions.push({ type: "leave-idle", game });
+      continue;
+    }
     if (open.has(game)) {
       if (running) {
         actions.push({ type: "already-running", game });

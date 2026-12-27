@@ -8,8 +8,8 @@ This product isn't affiliated with or endorsed by Grinding Gear Games in any way
 
 Download the latest release from [GitHub Releases](https://github.com/hzylola/exile-tray/releases):
 
-- `ExileTray-0.4.0-win-x64.exe` — Setup installer. This build can update itself.
-- `ExileTray-0.4.0-portable.exe` — runs without installing Exile Tray. This build checks for updates and opens the release page. It does not replace itself.
+- `ExileTray-0.4.1-win-x64.exe` — Setup installer. This build can update itself.
+- `ExileTray-0.4.1-portable.exe` — runs without installing Exile Tray. This build checks for updates and opens the release page. It does not replace itself.
 
 Windows SmartScreen may warn because the files are not signed.
 
@@ -70,9 +70,7 @@ Game detection, checker launching, the tray, and the hotkey need Windows. Tests 
 
 ## Release
 
-Pushing a tag such as `v0.4.0` runs `.github/workflows/release.yml`. The workflow builds the Windows installer and publishes the Setup exe, portable exe, `latest.yml`, blockmap, and plugin packages.
-
-If that workflow cannot be used, follow [docs/RELEASE.md](docs/RELEASE.md).
+Releases are published manually. Follow [docs/RELEASE.md](docs/RELEASE.md). The source tree also contains `.github/workflows/release.yml` for a tag build if that workflow can be pushed later.
 
 ## Credits and licenses
 

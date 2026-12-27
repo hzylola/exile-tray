@@ -8,6 +8,7 @@ export interface WindowInfo {
 export interface ProcessInfo {
   name: string;
   pid?: number;
+  path?: string;
 }
 
 export interface SystemSnapshot {

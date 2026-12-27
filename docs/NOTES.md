@@ -22,6 +22,8 @@ Current Steam and standalone clients of both games use the same executable names
 
 ## Plugins
 
+Version 0.4.1 finds the official checkers from the Windows uninstall registry, Start Menu and Desktop shortcuts, Program Files, the per-user Programs folder, and a path remembered while the checker was running. Detection and launch events are written to `exile-tray.log` in the Exile Tray user data folder.
+
 Version 0.4 loads built-in checker plugins, catalog plugins, and user plugins from the user plugins folder. Each plugin has a manifest and `activate` / `deactivate`. Disabling or removing one plugin does not unload the others. Catalog downloads are accepted only when the SHA-256 checksum matches. See `PLUGINS.md`.
 
 App updates come from GitHub Releases of `hzylola/exile-tray`. The Setup build uses electron-updater. The portable build only notifies and links to the release.

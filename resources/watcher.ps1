@@ -39,7 +39,14 @@ while ($true) {
 
   $processes = @()
   try {
-    $processes = @(Get-Process | ForEach-Object { $_.ProcessName + ".exe" })
+    $processes = @(Get-Process | ForEach-Object {
+      $name = $_.ProcessName + ".exe"
+      $path = $null
+      if ($_.ProcessName -eq "Awakened PoE Trade" -or $_.ProcessName -eq "Exiled Exchange 2") {
+        try { $path = $_.Path } catch { $path = $null }
+      }
+      @{ name = $name; path = $path }
+    })
   } catch {
     $processes = @()
   }
