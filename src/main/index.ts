@@ -1,0 +1,986 @@
+import {
+  app,
+  BrowserWindow,
+  Tray,
+  Menu,
+  nativeImage,
+  ipcMain,
+  dialog,
+  globalShortcut,
+  shell,
+} from "electron";
+import { fork, spawn, ChildProcess } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, writeFileSync, createWriteStream } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { pipeline } from "node:stream/promises";
+import { Readable } from "node:stream";
+import { decideCheckerActions } from "../core/checkerManager.js";
+import { candidateInstallPaths, CHECKERS, pickOfficialSetup, ReleaseAsset } from "../core/checkers.js";
+import { settingsLeagueMessage } from "../core/checkers/trayActions.js";
+import { parseHotkey, shouldRegisterHotkey } from "../core/hotkey.js";
+import { emptyPluginState } from "../core/plugins/state.js";
+import { PluginHost, TrayMenuItem } from "../core/plugins/types.js";
+import { bookUpdatedAt, mergePriceSnapshot, normalizeSnapshot } from "../core/prices/snapshot.js";
+import { scanNeedsPriceRefresh } from "../core/prices/refreshPolicy.js";
+import { recognizeRewardImage } from "../core/recognition/recognize.js";
+import { createTesseractEngine } from "../core/recognition/ocr.js";
+import { decodeImage } from "../core/recognition/image.js";
+import { ScanResult } from "../core/recognition/scan.js";
+import { sanitizeSettings, userAgent, AppSettings } from "../core/settings.js";
+import { buildTrayMenuModel, TrayMenuNode } from "../core/trayMenu.js";
+import { GGG_DISCLAIMER, GameId } from "../core/types.js";
+import { PriceLine, PriceSnapshot } from "../core/prices/types.js";
+import { createBuiltinPlugins } from "../plugins/builtins.js";
+import { AppUpdater } from "./appUpdater.js";
+import { PluginCatalogService } from "./pluginCatalog.js";
+import { CATALOG_MANIFESTS } from "../core/plugins/state.js";
+import { captureGameWindow, captureScriptPath, escapeIsDown, escapeScriptPath } from "./capture.js";
+import { findCheckerBrowserUrl, officialConfigDir, officialOverlayKey } from "./checkerBridge.js";
+import { PriceOverlay } from "./overlay.js";
+import { loadPluginState, PluginRuntime } from "./pluginRuntime.js";
+import { WindowsAdapter, watcherScriptPath } from "./windowsAdapter.js";
+
+const VERSION = app.getVersion();
+
+let mainWindow: BrowserWindow | null = null;
+let tray: Tray | null = null;
+let adapter: WindowsAdapter | null = null;
+let worker: ChildProcess | null = null;
+let scanWorker: ChildProcess | null = null;
+let overlay: PriceOverlay | null = null;
+let plugins: PluginRuntime | null = null;
+let catalog: PluginCatalogService | null = null;
+let updater: AppUpdater | null = null;
+let scanBusy = false;
+let escapeTimer: NodeJS.Timeout | null = null;
+let settings: AppSettings;
+let prices: PriceSnapshot | null = null;
+let priceError: string | null = null;
+let priceBusy = false;
+let registeredHotkey: string | null = null;
+let lastNotice = "";
+let hotkeyCaptureUsed = false;
+let hotkeyActive = false;
+const missingNotified = new Set<GameId>();
+const downloads: Partial<Record<GameId, string>> = {};
+const startedByUs = new Set<GameId>();
+const lastStartAt: Partial<Record<GameId, number>> = {};
+const hotkeyHandlers: Array<() => void | Promise<void>> = [];
+const priceWaiters: Array<() => void> = [];
+let staleTimer: NodeJS.Timeout | null = null;
+
+function dataDir(): string {
+  return app.getPath("userData");
+}
+
+function settingsPath(): string {
+  return join(dataDir(), "settings.json");
+}
+
+function pluginStatePath(): string {
+  return join(dataDir(), "plugins.json");
+}
+
+function pluginsDir(): string {
+  return join(dataDir(), "plugins");
+}
+
+function bundledPluginsDir(): string {
+  const packaged = join(app.getAppPath(), "dist", "resources", "bundled-plugins");
+  if (existsSync(packaged)) return packaged;
+  return join(app.getAppPath(), "resources", "bundled-plugins");
+}
+
+function catalogCachePath(): string {
+  return join(dataDir(), "plugin-catalog.json");
+}
+
+function snapshotPath(): string {
+  return join(dataDir(), "prices", "snapshot.json");
+}
+
+function loadSettings(): AppSettings {
+  try {
+    return sanitizeSettings(JSON.parse(readFileSync(settingsPath(), "utf8")));
+  } catch {
+    return sanitizeSettings(null);
+  }
+}
+
+function saveSettingsFile(): void {
+  mkdirSync(dataDir(), { recursive: true });
+  writeFileSync(settingsPath(), JSON.stringify(settings, null, 2), "utf8");
+}
+
+function savePluginState(): void {
+  if (!plugins) return;
+  mkdirSync(dataDir(), { recursive: true });
+  writeFileSync(pluginStatePath(), JSON.stringify(plugins.getState(), null, 2), "utf8");
+}
+
+function loadSavedPrices(): void {
+  try {
+    prices = normalizeSnapshot(JSON.parse(readFileSync(snapshotPath(), "utf8")), settings.ninjaBaseUrl);
+  } catch {
+    prices = null;
+  }
+}
+
+function savePrices(): void {
+  if (!prices) return;
+  mkdirSync(join(dataDir(), "prices"), { recursive: true });
+  writeFileSync(snapshotPath(), JSON.stringify(prices), "utf8");
+}
+
+function pluginOn(id: string): boolean {
+  return Boolean(plugins?.isActive(id));
+}
+
+function resolveCheckerPath(game: GameId): string | null {
+  const configured = game === "poe1" ? settings.checkerPathPoe1 : settings.checkerPathPoe2;
+  if (configured && existsSync(configured)) return configured;
+  const local = process.env.LOCALAPPDATA ?? "";
+  const programFiles = [process.env.ProgramFiles ?? "", process.env["ProgramFiles(x86)"] ?? ""];
+  for (const candidate of candidateInstallPaths(game, local, programFiles)) {
+    if (existsSync(candidate)) return candidate;
+  }
+  return null;
+}
+
+function managedPaths(): { poe1: string | null; poe2: string | null } {
+  return {
+    poe1: pluginOn("awakened-poe-trade") ? resolveCheckerPath("poe1") : null,
+    poe2: pluginOn("exiled-exchange-2") ? resolveCheckerPath("poe2") : null,
+  };
+}
+
+function publicState() {
+  const snapshot = adapter?.snapshot() ?? { windows: [], processes: [], foregroundTitle: null };
+  const paths = { poe1: resolveCheckerPath("poe1"), poe2: resolveCheckerPath("poe2") };
+  const decision = decideCheckerActions(snapshot, managedPaths());
+  return {
+    disclaimer: GGG_DISCLAIMER,
+    platform: process.platform,
+    settings,
+    paths,
+    downloads,
+    decision,
+    prices,
+    priceError,
+    priceBusy,
+    notice: lastNotice,
+    startedByUs: [...startedByUs],
+    plugins: pluginRecords(),
+    pluginsDir: pluginsDir(),
+    catalog: catalog?.status() ?? [],
+    catalogError: catalog?.lastError ?? null,
+  };
+}
+
+function pluginRecords() {
+  const records = plugins?.records() ?? [];
+  const present = new Set(records.map((record) => record.manifest.id));
+  for (const manifest of CATALOG_MANIFESTS) {
+    if (present.has(manifest.id)) continue;
+    const removed = plugins?.choice(manifest.id).removed ?? false;
+    records.push({
+      manifest,
+      status: "removed",
+      source: "catalog",
+      error: removed ? null : "Not installed.",
+    });
+  }
+  return records;
+}
+
+function broadcast(): void {
+  const state = publicState();
+  mainWindow?.webContents.send("state:update", state);
+  const games = [];
+  if (state.decision.presence.poe1) games.push("PoE 1");
+  if (state.decision.presence.poe2) games.push("PoE 2");
+  tray?.setToolTip(games.length ? `Exile Tray · ${games.join(" + ")}` : "Exile Tray");
+}
+
+function showWindow(): void {
+  if (!mainWindow) createWindow();
+  mainWindow?.show();
+  mainWindow?.focus();
+}
+
+function showOptions(): void {
+  showWindow();
+  mainWindow?.webContents.send("ui:tab", "options");
+}
+
+function createWindow(): void {
+  mainWindow = new BrowserWindow({
+    width: 980,
+    height: 760,
+    minWidth: 760,
+    minHeight: 560,
+    show: false,
+    autoHideMenuBar: true,
+    webPreferences: {
+      preload: join(__dirname, "preload.js"),
+      contextIsolation: true,
+      nodeIntegration: false,
+    },
+  });
+  mainWindow.loadFile(join(__dirname, "..", "renderer", "index.html"));
+  mainWindow.once("ready-to-show", () => mainWindow?.show());
+  mainWindow.on("close", (event) => {
+    event.preventDefault();
+    mainWindow?.hide();
+  });
+  mainWindow.on("focus", syncHotkey);
+  mainWindow.on("blur", syncHotkey);
+}
+
+function createTray(): void {
+  const icon = nativeImage.createFromPath(join(__dirname, "..", "resources", "icon.png"));
+  tray = new Tray(icon.isEmpty() ? nativeImage.createEmpty() : icon);
+  tray.setToolTip("Exile Tray");
+  tray.on("click", showWindow);
+  rebuildTray();
+}
+
+function rebuildTray(): void {
+  if (!tray) return;
+  const model = buildTrayMenuModel(plugins?.records() ?? []);
+  const extra = plugins?.extraTrayItems() ?? [];
+  const template = [
+    { label: "Open Exile Tray", click: showWindow },
+    { type: "separator" as const },
+    ...model.filter((item) => item.id !== "quit").map((item) => toElectronItem(item)),
+    ...extra.map((item) => trayItemToElectron(item)),
+    { type: "separator" as const },
+    {
+      label: "Quit",
+      click: () => {
+        app.exit(0);
+      },
+    },
+  ];
+  tray.setContextMenu(Menu.buildFromTemplate(template));
+}
+
+function toElectronItem(node: TrayMenuNode): Electron.MenuItemConstructorOptions {
+  if (node.submenu) {
+    return {
+      label: node.label,
+      enabled: node.enabled !== false,
+      submenu: node.submenu.map((child) => toElectronItem(child)),
+    };
+  }
+  return {
+    label: node.label,
+    enabled: node.enabled !== false,
+    click: () => {
+      void onTrayAction(node.id);
+    },
+  };
+}
+
+function trayItemToElectron(item: TrayMenuItem): Electron.MenuItemConstructorOptions {
+  if (item.submenu) {
+    return {
+      label: item.label,
+      enabled: item.enabled !== false,
+      submenu: item.submenu.map((child) => trayItemToElectron(child)),
+    };
+  }
+  return {
+    label: item.label,
+    enabled: item.enabled !== false,
+    click: item.click,
+  };
+}
+
+async function onTrayAction(id: string): Promise<void> {
+  if (id === "options") {
+    showOptions();
+    return;
+  }
+  if (id === "update-prices") {
+    requestPrices(["poe1", "poe2"], true);
+    return;
+  }
+  if (id === "check-updates") {
+    await updater?.check(true);
+    return;
+  }
+  if (id === "z-trade-expedition") {
+    lastNotice = pluginOn("z-trade-expedition")
+      ? "Open the Runeshape Combinations panel in Path of Exile 2 and press the hotkey."
+      : "Z Trade Expedition is turned off.";
+    broadcast();
+    return;
+  }
+  const [game, action] = id.split(":") as [GameId | string, string | undefined];
+  if ((game === "poe1" || game === "poe2") && action) {
+    await runCheckerAction(game, action);
+  }
+}
+
+async function runCheckerAction(game: GameId, action: string): Promise<void> {
+  try {
+    if (action === "settings-league") {
+      await dialog.showMessageBox({
+        title: "Settings",
+        message: settingsLeagueMessage(game, officialOverlayKey(game)),
+      });
+      return;
+    }
+    if (action === "open-config") {
+      const folder = officialConfigDir(game);
+      mkdirSync(folder, { recursive: true });
+      const opened = await shell.openPath(folder);
+      if (opened) throw new Error(opened);
+      return;
+    }
+    if (action === "open-browser") {
+      const url = await findCheckerBrowserUrl(game, app.getAppPath());
+      await shell.openExternal(url);
+      return;
+    }
+    if (action === "quit") {
+      lastNotice = `${CHECKERS[game].displayName} can quit only from its own tray icon. Exile Tray does not force it shut.`;
+      broadcast();
+    }
+  } catch (error) {
+    lastNotice = error instanceof Error ? error.message : String(error);
+    broadcast();
+  }
+}
+
+function startWorker(): void {
+  if (worker) return;
+  const workerPath = join(__dirname, "priceWorker.js");
+  worker = fork(workerPath, [], {
+    stdio: ["ignore", "ignore", "ignore", "ipc"],
+    env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
+  });
+  worker.on("message", (message: { type?: string; snapshot?: PriceSnapshot; message?: string }) => {
+    if (message.type === "ready") {
+      requestPrices(["poe1", "poe2"], true);
+    } else if (message.type === "prices" && message.snapshot) {
+      prices = mergePriceSnapshot(prices, message.snapshot);
+      priceBusy = false;
+      const failed = [...prices.poe1.errors, ...prices.poe2.errors];
+      priceError = failed.length && !prices.poe1.lines.length && !prices.poe2.lines.length
+        ? failed[0]
+        : null;
+      if (failed.length && (prices.poe1.lines.length || prices.poe2.lines.length)) {
+        lastNotice = "poe.ninja update failed for part of the download. Saved prices were kept where needed.";
+      }
+      savePrices();
+      finishPriceWaiters();
+      broadcast();
+    } else if (message.type === "error") {
+      priceBusy = false;
+      priceError = message.message ?? "Price update failed.";
+      lastNotice = prices?.poe1.lines.length || prices?.poe2.lines.length
+        ? "poe.ninja update failed. Exile Tray is using the prices already saved on this computer."
+        : priceError;
+      finishPriceWaiters();
+      broadcast();
+    }
+  });
+  worker.on("exit", () => {
+    worker = null;
+    priceBusy = false;
+    priceError = "The price module stopped. Checkers are unaffected. It will be started again.";
+    finishPriceWaiters();
+    broadcast();
+    setTimeout(startWorker, 5000);
+  });
+  worker.send({
+    type: "configure",
+    config: {
+      cacheDir: join(dataDir(), "prices"),
+      baseUrl: settings.ninjaBaseUrl,
+      userAgent: userAgent(VERSION, settings.contact),
+    },
+  });
+}
+
+function requestPrices(games: GameId[], force: boolean): void {
+  if (!worker) startWorker();
+  priceBusy = true;
+  broadcast();
+  worker?.send({
+    type: "refresh",
+    games,
+    force,
+    leagues: {
+      poe1: settings.leaguePoe1,
+      poe2: settings.leaguePoe2,
+    },
+  });
+}
+
+function refreshAndWait(games: GameId[], force: boolean): Promise<void> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      resolve();
+    }, 120000);
+    priceWaiters.push(() => {
+      clearTimeout(timer);
+      resolve();
+    });
+    requestPrices(games, force);
+  });
+}
+
+function finishPriceWaiters(): void {
+  const waiting = priceWaiters.splice(0, priceWaiters.length);
+  for (const waiter of waiting) waiter();
+}
+
+function scheduleStaleCheck(): void {
+  if (staleTimer) clearInterval(staleTimer);
+  staleTimer = setInterval(() => {
+    const stale: GameId[] = [];
+    if (scanNeedsPriceRefresh(bookUpdatedAt(prices, "poe1"), new Date(), settings.priceRefreshHours)) stale.push("poe1");
+    if (scanNeedsPriceRefresh(bookUpdatedAt(prices, "poe2"), new Date(), settings.priceRefreshHours)) stale.push("poe2");
+    if (stale.length) requestPrices(stale, true);
+  }, 15 * 60 * 1000);
+}
+
+function syncHotkey(): void {
+  const snapshot = adapter?.snapshot();
+  const focused = snapshot?.foregroundTitle === "Path of Exile" || snapshot?.foregroundTitle === "Path of Exile 2"
+    ? (snapshot.foregroundTitle === "Path of Exile 2" ? "poe2" : "poe1")
+    : null;
+  const appFocused = Boolean(mainWindow?.isFocused());
+  const want = shouldRegisterHotkey(focused, appFocused);
+  const parsed = parseHotkey(settings.hotkey);
+  if (!want || !parsed) {
+    if (registeredHotkey) {
+      globalShortcut.unregister(registeredHotkey);
+      registeredHotkey = null;
+    }
+    return;
+  }
+  if (registeredHotkey === parsed.accelerator) return;
+  if (registeredHotkey) globalShortcut.unregister(registeredHotkey);
+  const ok = globalShortcut.register(parsed.accelerator, onHotkey);
+  registeredHotkey = ok ? parsed.accelerator : null;
+}
+
+function onHotkey(): void {
+  void handleHotkey();
+}
+
+async function handleHotkey(): Promise<void> {
+  if (overlay?.visible()) {
+    overlay.hide();
+    stopEscapePoll();
+    return;
+  }
+  hotkeyActive = true;
+  hotkeyCaptureUsed = false;
+  try {
+    if (pluginOn("z-trade-expedition")) {
+      const title = adapter?.snapshot().foregroundTitle ?? "";
+      if (title === "Path of Exile 2" && scanNeedsPriceRefresh(bookUpdatedAt(prices, "poe2"), new Date(), settings.priceRefreshHours)) {
+        lastNotice = "Saved prices are older than the refresh interval. Updating from poe.ninja…";
+        broadcast();
+        await refreshAndWait(["poe2"], true);
+      }
+    }
+    if (!hotkeyHandlers.length) {
+      lastNotice = pluginOn("z-trade-altars")
+        ? "Z Trade Altars is not implemented yet."
+        : "No scan plugin is enabled. Install or turn on Z Trade Expedition in Options.";
+      broadcast();
+    }
+    for (const handler of hotkeyHandlers) {
+      await handler();
+    }
+  } finally {
+    hotkeyActive = false;
+    hotkeyCaptureUsed = false;
+  }
+}
+
+async function runRewardScan(): Promise<void> {
+  if (scanBusy) return;
+  scanBusy = true;
+  try {
+    const snapshot = adapter?.snapshot();
+    const title = snapshot?.foregroundTitle ?? "";
+    if (title !== "Path of Exile 2") {
+      lastNotice = "Runeshape prices are for Path of Exile 2.";
+      broadcast();
+      return;
+    }
+    if (scanNeedsPriceRefresh(bookUpdatedAt(prices, "poe2"), new Date(), settings.priceRefreshHours)) {
+      lastNotice = "Saved prices are older than the refresh interval. Updating from poe.ninja…";
+      broadcast();
+      await refreshAndWait(["poe2"], true);
+    }
+    const cached = prices?.poe2?.lines ?? [];
+    if (!cached.length) {
+      lastNotice = priceError
+        ? "Prices are not available. The poe.ninja update failed and no saved copy was found."
+        : "Prices are not loaded yet.";
+      broadcast();
+      return;
+    }
+    const imagePath = join(tmpdir(), `exile-tray-scan-${process.pid}.png`);
+    hotkeyCaptureUsed = true;
+    const capture = await captureGameWindow(captureScriptPath(app.getAppPath()), title, imagePath);
+    const scan = await scanInWorker(imagePath, cached);
+    overlay?.show(capture, scan, settings.overlayTimeoutSeconds);
+    startEscapePoll();
+    lastNotice = scan.found
+      ? `Read ${scan.badges.length} priced rewards from the Runeshape panel.`
+      : scan.status ?? "Runeshape panel not found";
+    broadcast();
+  } catch (error) {
+    lastNotice = error instanceof Error ? error.message : String(error);
+    broadcast();
+  } finally {
+    scanBusy = false;
+  }
+}
+
+function startScanWorker(): void {
+  if (scanWorker) return;
+  scanWorker = fork(join(__dirname, "scanWorker.js"), [], {
+    stdio: ["ignore", "ignore", "ignore", "ipc"],
+    env: {
+      ...process.env,
+      ELECTRON_RUN_AS_NODE: "1",
+      EXILE_APP_ROOT: app.getAppPath(),
+    },
+  });
+  scanWorker.on("exit", () => {
+    scanWorker = null;
+  });
+}
+
+function scanInWorker(imagePath: string, priceLines: PriceLine[]): Promise<ScanResult> {
+  startScanWorker();
+  const child = scanWorker;
+  if (!child) return Promise.reject(new Error("The reward reader could not start."));
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      cleanup();
+      reject(new Error("Reading the reward panel timed out."));
+    }, 20000);
+    const onMessage = (message: { type?: string; scan?: ScanResult; message?: string }) => {
+      if (message.type === "scan-result" && message.scan) {
+        cleanup();
+        resolve(message.scan);
+      } else if (message.type === "scan-error") {
+        cleanup();
+        reject(new Error(message.message || "The reward reader failed."));
+      }
+    };
+    const onExit = () => {
+      cleanup();
+      reject(new Error("The reward reader stopped. The tray and price checkers are unaffected."));
+    };
+    const cleanup = () => {
+      clearTimeout(timer);
+      child.off("message", onMessage);
+      child.off("exit", onExit);
+    };
+    child.on("message", onMessage);
+    child.on("exit", onExit);
+    child.send({
+      type: "scan",
+      imagePath,
+      prices: priceLines,
+      appRoot: app.getAppPath(),
+      displayCurrency: settings.displayCurrency,
+      pluginRoot: plugins?.pluginFolder("z-trade-expedition") ?? undefined,
+    });
+  });
+}
+
+function startEscapePoll(): void {
+  stopEscapePoll();
+  if (process.platform !== "win32") return;
+  const script = escapeScriptPath(app.getAppPath());
+  escapeTimer = setInterval(() => {
+    void escapeIsDown(script)
+      .then((down) => {
+        if (down) {
+          overlay?.hide();
+          stopEscapePoll();
+        }
+      })
+      .catch(() => {
+        // Escape polling must never disturb the tray.
+      });
+  }, 80);
+}
+
+function stopEscapePoll(): void {
+  if (escapeTimer) {
+    clearInterval(escapeTimer);
+    escapeTimer = null;
+  }
+}
+
+function tick(): void {
+  try {
+    const snapshot = adapter?.snapshot() ?? { windows: [], processes: [], foregroundTitle: null };
+    const decision = decideCheckerActions(snapshot, managedPaths());
+    for (const action of decision.actions) {
+      if (action.type === "start") {
+        const last = lastStartAt[action.game] ?? 0;
+        if (Date.now() - last > 20000) startChecker(action.game, action.exePath);
+      } else if (action.type === "missing" && !missingNotified.has(action.game)) {
+        missingNotified.add(action.game);
+        lastNotice = `${CHECKERS[action.game].displayName} is not installed. Open Status to download the official installer.`;
+        showWindow();
+      }
+    }
+    syncHotkey();
+    broadcast();
+  } catch (error) {
+    lastNotice = error instanceof Error ? error.message : String(error);
+  }
+}
+
+function startChecker(game: GameId, exePath: string): void {
+  lastStartAt[game] = Date.now();
+  const child = spawn(exePath, [], {
+    detached: true,
+    stdio: "ignore",
+    cwd: join(exePath, ".."),
+  });
+  child.unref();
+  startedByUs.add(game);
+  lastNotice = `Started ${CHECKERS[game].displayName}.`;
+}
+
+async function downloadChecker(game: GameId): Promise<string> {
+  const spec = CHECKERS[game];
+  const response = await fetch(`https://api.github.com/repos/${spec.githubOwner}/${spec.githubRepo}/releases/latest`, {
+    headers: {
+      Accept: "application/vnd.github+json",
+      "User-Agent": userAgent(VERSION, settings.contact),
+    },
+  });
+  if (!response.ok) throw new Error(`GitHub returned HTTP ${response.status} for ${spec.displayName}.`);
+  const release = (await response.json()) as { assets?: ReleaseAsset[] };
+  const asset = pickOfficialSetup(game, release.assets ?? []);
+  if (!asset) throw new Error(`No official Setup installer was found for ${spec.displayName}.`);
+  const dir = join(dataDir(), "downloads");
+  mkdirSync(dir, { recursive: true });
+  const target = join(dir, asset.name);
+  const fileResponse = await fetch(asset.browser_download_url, {
+    headers: { "User-Agent": userAgent(VERSION, settings.contact) },
+  });
+  if (!fileResponse.ok || !fileResponse.body) {
+    throw new Error(`Could not download ${asset.name}.`);
+  }
+  await pipeline(Readable.fromWeb(fileResponse.body as never), createWriteStream(target));
+  downloads[game] = target;
+  lastNotice = `Downloaded ${asset.name}. Click Run installer when you are ready.`;
+  return target;
+}
+
+function applyLoginItem(): void {
+  if (process.platform !== "win32") return;
+  app.setLoginItemSettings({ openAtLogin: settings.startWithWindows });
+}
+
+function makePluginHost(pluginId: string, setTray: (items: TrayMenuItem[]) => void): PluginHost {
+  return {
+    apiVersion: 1,
+    pluginId,
+    log(message) {
+      lastNotice = `${pluginId}: ${message}`;
+    },
+    notice(message) {
+      lastNotice = message;
+      broadcast();
+    },
+    settings: {
+      get: () => ({ ...settings }),
+    },
+    games: {
+      snapshot: () => adapter?.snapshot() ?? { windows: [], processes: [], foregroundTitle: null },
+      focused: () => {
+        const title = adapter?.snapshot().foregroundTitle;
+        if (title === "Path of Exile 2") return "poe2";
+        if (title === "Path of Exile") return "poe1";
+        return null;
+      },
+    },
+    prices: {
+      lines: (game) => prices?.[game]?.lines ?? [],
+      updatedAt: (game) => prices?.[game]?.updatedAt ?? null,
+      league: (game) => prices?.[game]?.league ?? null,
+    },
+    tray: {
+      setItems(items) {
+        setTray(items);
+        rebuildTray();
+      },
+    },
+    hotkeys: {
+      onScanHotkey(handler) {
+        hotkeyHandlers.push(handler);
+      },
+    },
+    capture: {
+      async captureFocusedGame() {
+        if (!hotkeyActive) throw new Error("A plugin may capture the game only after the hotkey is pressed.");
+        if (hotkeyCaptureUsed) throw new Error("This hotkey press already captured the game window once.");
+        const title = adapter?.snapshot().foregroundTitle ?? "";
+        if (title !== "Path of Exile" && title !== "Path of Exile 2") {
+          throw new Error("Focus a Path of Exile window before capturing.");
+        }
+        hotkeyCaptureUsed = true;
+        const imagePath = join(tmpdir(), `exile-tray-plugin-${process.pid}.png`);
+        return captureGameWindow(captureScriptPath(app.getAppPath()), title, imagePath);
+      },
+    },
+    ocr: {
+      async readText(imagePath) {
+        const bytes = readFileSync(imagePath);
+        const image = decodeImage(bytes);
+        return createTesseractEngine().recognize(image, "6");
+      },
+    },
+    overlay: {
+      showBadges(capture, badges, status) {
+        overlay?.showBadges(
+          capture,
+          capture.width,
+          capture.height,
+          badges.length > 0,
+          status ?? null,
+          badges,
+          settings.overlayTimeoutSeconds,
+        );
+      },
+      showScan(capture, scan) {
+        overlay?.show(capture, scan as ScanResult, settings.overlayTimeoutSeconds);
+        startEscapePoll();
+      },
+      showStatus(message) {
+        overlay?.showStatus(message, settings.overlayTimeoutSeconds);
+      },
+      hide() {
+        overlay?.hide();
+      },
+    },
+    scan: {
+      async run(imagePath, priceLines, displayCurrency) {
+        const previous = settings.displayCurrency;
+        settings = { ...settings, displayCurrency: displayCurrency === "divine" || displayCurrency === "exalted" || displayCurrency === "chaos" ? displayCurrency : "auto" };
+        try {
+          return await scanInWorker(imagePath, priceLines as PriceLine[]);
+        } finally {
+          settings = { ...settings, displayCurrency: previous };
+        }
+      },
+    },
+  };
+}
+
+async function startPlugins(): Promise<void> {
+  mkdirSync(pluginsDir(), { recursive: true });
+  let state = emptyPluginState();
+  try {
+    state = loadPluginState(JSON.parse(readFileSync(pluginStatePath(), "utf8")));
+  } catch {
+    state = emptyPluginState();
+  }
+  catalog = new PluginCatalogService(
+    pluginsDir(),
+    bundledPluginsDir(),
+    catalogCachePath(),
+    userAgent(VERSION, settings.contact),
+  );
+  catalog.installBundledDefaults(state);
+  plugins = new PluginRuntime(pluginsDir(), createBuiltinPlugins(), makePluginHost, state, () => {
+    hotkeyHandlers.length = 0;
+  });
+  await plugins.reload();
+  savePluginState();
+  rebuildTray();
+  void syncCatalogPlugins();
+}
+
+async function syncCatalogPlugins(): Promise<void> {
+  if (!catalog || !plugins) return;
+  await catalog.refreshCatalog();
+  const notes = await catalog.syncInstalled(plugins.getState());
+  if (notes.length) {
+    lastNotice = notes[0];
+    await plugins.reload();
+    rebuildTray();
+  }
+  broadcast();
+}
+
+function registerIpc(): void {
+  ipcMain.handle("state:get", () => publicState());
+  ipcMain.handle("settings:save", (_event, incoming: Partial<AppSettings>) => {
+    const previousUrl = settings.ninjaBaseUrl;
+    const previousLeagues = `${settings.leaguePoe1}|${settings.leaguePoe2}`;
+    settings = sanitizeSettings({ ...settings, ...incoming });
+    saveSettingsFile();
+    applyLoginItem();
+    if (registeredHotkey) {
+      globalShortcut.unregister(registeredHotkey);
+      registeredHotkey = null;
+    }
+    if (settings.ninjaBaseUrl !== previousUrl) {
+      worker?.kill();
+      worker = null;
+      startWorker();
+    } else if (`${settings.leaguePoe1}|${settings.leaguePoe2}` !== previousLeagues) {
+      requestPrices(["poe1", "poe2"], true);
+    }
+    syncHotkey();
+    broadcast();
+    return settings;
+  });
+  ipcMain.handle("prices:refresh", (_event, game: GameId | "both") => {
+    const games: GameId[] = game === "poe2" ? ["poe2"] : game === "poe1" ? ["poe1"] : ["poe1", "poe2"];
+    requestPrices(games, true);
+  });
+  ipcMain.handle("plugins:set-enabled", async (_event, id: string, enabled: boolean) => {
+    await plugins?.setEnabled(id, enabled);
+    savePluginState();
+    rebuildTray();
+    broadcast();
+    return plugins?.records() ?? [];
+  });
+  ipcMain.handle("plugins:remove", async (_event, id: string) => {
+    await plugins?.remove(id);
+    savePluginState();
+    lastNotice = id === "awakened-poe-trade" || id === "exiled-exchange-2"
+      ? "Exile Tray stopped managing that checker. The official app is still installed."
+      : "Plugin removed from Exile Tray.";
+    rebuildTray();
+    broadcast();
+    return plugins?.records() ?? [];
+  });
+  ipcMain.handle("plugins:restore", async (_event, id: string) => {
+    if (id === "z-trade-expedition" || id === "z-trade-altars") {
+      catalog?.installBundledDefaults({ version: 1, plugins: { [id]: { enabled: true, removed: false } } });
+      try {
+        await catalog?.installFromCatalog(id);
+      } catch {
+        // Offline restore keeps the bundled copy.
+      }
+    }
+    await plugins?.restore(id);
+    savePluginState();
+    rebuildTray();
+    broadcast();
+    return pluginRecords();
+  });
+  ipcMain.handle("plugins:install", async (_event, id: string) => {
+    if (!catalog) throw new Error("The plugin catalog is not ready.");
+    try {
+      await catalog.installFromCatalog(id);
+    } catch (error) {
+      catalog.installBundledDefaults(plugins?.getState() ?? { version: 1, plugins: {} });
+      if (!plugins?.pluginFolder(id)) throw error;
+      lastNotice = "The catalog download failed. The plugin already on this computer was kept.";
+    }
+    await plugins?.restore(id);
+    savePluginState();
+    rebuildTray();
+    broadcast();
+    return pluginRecords();
+  });
+  ipcMain.handle("updates:check", async () => {
+    await updater?.check(true);
+  });
+  ipcMain.handle("plugins:open-folder", async () => {
+    mkdirSync(pluginsDir(), { recursive: true });
+    const opened = await shell.openPath(pluginsDir());
+    if (opened) throw new Error(opened);
+  });
+  ipcMain.handle("checker:download", async (_event, game: GameId) => {
+    const path = await downloadChecker(game);
+    broadcast();
+    return path;
+  });
+  ipcMain.handle("checker:run-installer", async (_event, game: GameId) => {
+    const path = downloads[game];
+    if (!path || !existsSync(path)) throw new Error("Download the official installer first.");
+    const opened = await shell.openPath(path);
+    if (opened) throw new Error(opened);
+    lastNotice = "The official installer was started. Finish its windows, then this app will find the checker.";
+    broadcast();
+  });
+  ipcMain.handle("checker:browse", async (_event, game: GameId) => {
+    const result = await dialog.showOpenDialog({
+      title: `Choose ${CHECKERS[game].displayName}`,
+      properties: ["openFile"],
+      filters: [{ name: "Program", extensions: ["exe"] }],
+    });
+    return result.canceled ? null : result.filePaths[0] ?? null;
+  });
+  ipcMain.handle("recognition:pick", async () => {
+    const result = await dialog.showOpenDialog({
+      title: "Choose a screenshot to test",
+      properties: ["openFile"],
+      filters: [{ name: "Images", extensions: ["png", "jpg", "jpeg"] }],
+    });
+    if (result.canceled || !result.filePaths[0]) return null;
+    return recognizeRewardImage({ game: "poe2", imagePath: result.filePaths[0] }, prices?.poe2?.lines ?? []);
+  });
+}
+
+const gotLock = app.requestSingleInstanceLock();
+if (!gotLock) {
+  app.quit();
+} else {
+  app.on("second-instance", showWindow);
+  app.whenReady().then(async () => {
+    settings = loadSettings();
+    process.env.EXILE_APP_ROOT = app.getAppPath();
+    mkdirSync(dataDir(), { recursive: true });
+    loadSavedPrices();
+    registerIpc();
+    createWindow();
+    createTray();
+    adapter = new WindowsAdapter(watcherScriptPath(app.getAppPath()));
+    adapter.start();
+    overlay = new PriceOverlay();
+    startScanWorker();
+    applyLoginItem();
+    await startPlugins();
+    startWorker();
+    updater = new AppUpdater(userAgent(VERSION, settings.contact), (notice) => {
+      lastNotice = notice.message;
+      broadcast();
+    });
+    updater.start();
+    scheduleStaleCheck();
+    setInterval(tick, 1000);
+    tick();
+  });
+}
+
+app.on("will-quit", () => {
+  globalShortcut.unregisterAll();
+  adapter?.stop();
+  worker?.kill();
+  scanWorker?.kill();
+  overlay?.destroy();
+  stopEscapePoll();
+  if (staleTimer) clearInterval(staleTimer);
+  updater?.stop();
+});
+
+app.on("window-all-closed", () => {
+  // Tray app stays running.
+});

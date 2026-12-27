@@ -1,0 +1,39 @@
+# Build notes
+
+## Checker behaviour checked in source
+
+Awakened PoE Trade and Exiled Exchange 2, current `main` tray and server sources:
+
+- Both use `electron-updater` against their own GitHub releases.
+- Portable builds set `PORTABLE_EXECUTABLE_DIR`, and that turns automatic download of updates off. This app therefore asks for the Setup installer, not the portable `.exe`.
+- Each calls `OverlayController.attachByTitle` once. The default titles are `Path of Exile` and `Path of Exile 2`. The native watcher attaches again when a window with that title comes back, so a checker left running can follow a game close and reopen.
+- Config lives in `%APPDATA%\awakened-poe-trade\apt-data\config.json` and `%APPDATA%\exiled-exchange-2\apt-data\config.json`. Saves use a direct `writeFile`.
+- Each uses `requestSingleInstanceLock`.
+- The tray menu is Settings/League, Open in Browser, Open config folder, and Quit.
+- Settings/League only shows a reminder to open the game, press the overlay key, and click the cog. Exile Tray can show the same reminder.
+- Open in Browser opens `http://localhost:<serverPort>`. Production listens on `127.0.0.1` with port `0`, so the port is chosen at startup. Exile Tray finds the running checker's listening port and confirms `GET /config`.
+- Open config folder opens that app's `apt-data` folder. Exile Tray can open the same folder.
+- Quit is `app.quit()` inside the checker. There is no command-line quit. This app does not stop checkers.
+- Each checker creates its own tray icon. Those icons cannot be hidden unless the official apps are modified.
+
+## Game detection
+
+Current Steam and standalone clients of both games use the same executable names, including `PathOfExile.exe` and `PathOfExileSteam.exe`. A process name alone cannot choose the checker. Exile Tray waits for the exact window title.
+
+## Plugins
+
+Version 0.4 loads built-in checker plugins, catalog plugins, and user plugins from the user plugins folder. Each plugin has a manifest and `activate` / `deactivate`. Disabling or removing one plugin does not unload the others. Catalog downloads are accepted only when the SHA-256 checksum matches. See `PLUGINS.md`.
+
+App updates come from GitHub Releases of `hzylola/exile-tray`. The Setup build uses electron-updater. The portable build only notifies and links to the release.
+
+Z Trade Altars is a plugin slot only. No Ritual screenshots were available, so altar recognition was not invented.
+
+## Reward recognition
+
+Version 0.2 reads the Path of Exile 2 Runeshape Combinations panel. The book is anchored to the left edge and scales with window height, so detection uses the captured window height rather than fixed 16:9 pixels. Reward text is read with a bundled Tesseract build on Windows.
+
+The scan function itself still only reads the supplied image and the cached price lines. The host may download prices before that scan when the saved copy is older than the Options interval. If that download fails, the scan uses the saved copy.
+
+The overlay is a click-through window placed on the same game-window rectangle, including a second monitor. Escape is observed without swallowing the key. The OCR worker is separate from the tray and from the official price checkers.
+
+saxe78/poe2pricer remains an MIT reference only. No code from that project is included.

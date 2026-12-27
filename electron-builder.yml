@@ -1,0 +1,30 @@
+appId: local.exiletray.helper
+productName: Exile Tray
+copyright: Exile Tray
+directories:
+  output: release
+files:
+  - dist/**/*
+  - package.json
+asar: false
+publish:
+  provider: github
+  owner: hzylola
+  repo: exile-tray
+  releaseType: release
+win:
+  target:
+    - target: nsis
+      arch: [x64]
+    - target: portable
+      arch: [x64]
+    - target: zip
+      arch: [x64]
+  artifactName: ExileTray-${version}-${os}-${arch}.${ext}
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  shortcutName: Exile Tray
+portable:
+  artifactName: ExileTray-${version}-portable.exe

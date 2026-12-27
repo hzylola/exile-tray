@@ -1,0 +1,34 @@
+html, body {
+  margin: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: transparent;
+  pointer-events: none;
+  font-family: "Segoe UI", sans-serif;
+}
+#layer { position: relative; width: 100%; height: 100%; }
+.badge, .pill {
+  position: absolute;
+  background: rgba(18, 14, 10, 0.88);
+  color: #f6e7c8;
+  border: 1px solid #d7a15a;
+  border-radius: 6px;
+  padding: 2px 7px;
+  font-size: 13px;
+  line-height: 1.25;
+  white-space: nowrap;
+  transform: translateY(-50%);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
+}
+.badge small {
+  display: block;
+  color: #cbb89a;
+  font-size: 11px;
+}
+.pill {
+  left: 50%;
+  top: 8%;
+  transform: translate(-50%, 0);
+  font-size: 14px;
+}
