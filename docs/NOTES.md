@@ -13,7 +13,7 @@ Awakened PoE Trade and Exiled Exchange 2, current `main` tray and server sources
 - Settings/League only shows a reminder to open the game, press the overlay key, and click the cog. Exile Tray can show the same reminder.
 - Open in Browser opens `http://localhost:<serverPort>`. Production listens on `127.0.0.1` with port `0`, so the port is chosen at startup. Exile Tray finds the running checker's listening port and confirms `GET /config`.
 - Open config folder opens that app's `apt-data` folder. Exile Tray can open the same folder.
-- Quit is `app.quit()` inside the checker. There is no command-line quit. This app does not stop checkers.
+- Quit is `app.quit()` inside the checker. There is no command-line quit. Exile Tray asks the checker to quit over `ws://127.0.0.1:<port>/events` after confirming `GET /config` returns that checker's version. If the checker is still running after about 8 seconds, Exile Tray stops only that checker's process tree.
 - Each checker creates its own tray icon. Those icons cannot be hidden unless the official apps are modified.
 
 ## Game detection
@@ -25,6 +25,8 @@ Current Steam and standalone clients of both games use the same executable names
 Version 0.4.1 finds the official checkers from the Windows uninstall registry, Start Menu and Desktop shortcuts, Program Files, the per-user Programs folder, and a path remembered while the checker was running. Detection and launch events are written to `exile-tray.log` in the Exile Tray user data folder.
 
 Version 0.4.2 finds the Runeshape panel from contrast inside the capture, so a darker 1920x1080 client area and a panel with only a few reward rows still read. Each scan writes its size, failure stage, and OCR rows to `exile-tray.log`. If the panel is not found, the capture is kept as `last-failed-scan.png` in the user data folder and is not uploaded. Options keeps unsaved edits until Save, and the scan hotkey is recorded from the physical key.
+
+Version 0.4.7 adds Restart and Quit to each checker's Exile Tray submenu. Restart backs up a valid config.json, asks the checker to quit, stops only that checker if it stays open, restores the backup if config.json is missing or invalid, and starts the checker again. Quit uses the same stop. Exile Tray does not start a checker the user quit until the game is next started or Restart is chosen. Each step is written to exile-tray.log.
 
 Version 0.4.6 labels every Runeshape row that has no price. Skill, support, and generic unique rows, and any row with no poe.ninja match, show "No poe.ninja data". Verisium Pile shows "Not tradeable". These labels stay 12px, with no trend mark. A panel that has only those rows shows the labels and does not show "No priced rewards on this panel". Priced-reward counts still count only actual prices. Unmatched rows are still written to exile-tray.log with the raw OCR text and the reason.
 

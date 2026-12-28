@@ -42,6 +42,7 @@ export function decideCheckerActions(
   snapshot: SystemSnapshot,
   paths: CheckerPaths,
   enabled: CheckerEnabled = { poe1: true, poe2: true },
+  held: CheckerEnabled = { poe1: false, poe2: false },
 ): CheckerDecision {
   const presence = detectGames(snapshot);
   const actions: CheckerAction[] = [];
@@ -57,6 +58,8 @@ export function decideCheckerActions(
     if (open.has(game)) {
       if (running) {
         actions.push({ type: "already-running", game });
+      } else if (held[game]) {
+        actions.push({ type: "leave-idle", game });
       } else if (paths[game]) {
         actions.push({ type: "start", game, exePath: paths[game]! });
       } else {

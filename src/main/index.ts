@@ -10,12 +10,14 @@ import {
   shell,
 } from "electron";
 import { fork, spawn, ChildProcess } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync, createWriteStream } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync, createWriteStream, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { pipeline } from "node:stream/promises";
 import { Readable } from "node:stream";
 import { decideCheckerActions } from "../core/checkerManager.js";
+import { detectGames } from "../core/games.js";
+import { checkerRestartBusy, quitChecker, restartChecker, CheckerRuntime } from "../core/checkers/restart.js";
 import { CHECKERS, pickOfficialSetup, ReleaseAsset } from "../core/checkers.js";
 import { settingsLeagueMessage } from "../core/checkers/trayActions.js";
 import { parseHotkey, shouldRegisterHotkey, validateHotkey } from "../core/hotkey.js";
@@ -28,8 +30,8 @@ import { recognizeRewardImage } from "../core/recognition/recognize.js";
 import { createTesseractEngine } from "../core/recognition/ocr.js";
 import { decodeImage } from "../core/recognition/image.js";
 import { ScanProgress, ScanResult } from "../core/recognition/scan.js";
+import { ScanSessionGate, workerMessageMatches } from "../core/scanSession.js";
 import { migrateLoadedSettings, sanitizeSettings, userAgent, AppSettings } from "../core/settings.js";
-import { sanitizeDisplayCurrency } from "../core/prices/displayCurrency.js";
 import { clickDismissStart, noteOverlayClick, ClickDismissState } from "../core/overlayDismiss.js";
 import { buildTrayMenuModel, TrayMenuNode } from "../core/trayMenu.js";
 import { GGG_DISCLAIMER, GameId } from "../core/types.js";
@@ -41,7 +43,7 @@ import { CATALOG_MANIFESTS } from "../core/plugins/state.js";
 import { captureGameWindow, captureScriptPath, escapeIsDown, escapeScriptPath, hostScriptPath, WindowsHost } from "./capture.js";
 import { initAppLog, logEvent } from "./appLog.js";
 import { formatScanLog, saveFailedCapture } from "./scanDiagnostics.js";
-import { findCheckerBrowserUrl, officialConfigDir, officialOverlayKey } from "./checkerBridge.js";
+import { checkerPidAlive, findCheckerBrowserUrl, officialConfigDir, officialOverlayKey, readCheckerListenInfo, sendCheckerQuit, terminateCheckerTree, verifiedPortFromListen } from "./checkerBridge.js";
 import { CheckerLocator, locateScriptPath } from "./checkerLocate.js";
 import { PriceOverlay } from "./overlay.js";
 import { loadPluginState, PluginRuntime } from "./pluginRuntime.js";
@@ -66,6 +68,10 @@ let scanJobs = 0;
 let scanWorkerRestartPending = false;
 const CAPTURE_SETTLE_MS = 80;
 let scanEpoch = 0;
+let scanRequestId = 0;
+const scanSessions = new ScanSessionGate();
+const pendingScanRejects = new Set<(error: Error) => void>();
+const heldQuit = { poe1: false, poe2: false };
 let activeCapture: { x: number; y: number; width: number; height: number; path?: string; title?: string } | null = null;
 let progressImage = { width: 1, height: 1 };
 let progressSlots: Array<{ x: number; y: number; priceText: string; detail?: string | null; tier?: string | null; placeholder?: boolean; low?: { text: string; tier: string } | null; high?: { text: string; tier: string } | null; trend?: string | null; sizePx?: number | null; label?: string | null } | null> = [];
@@ -149,6 +155,7 @@ function loadSavedPrices(): void {
   } catch {
     prices = null;
   }
+  if (prices) notePricesChanged();
   if (!prices || !snapshotNeedsChangeData(prices)) return;
   try {
     const cache = JSON.parse(readFileSync(join(dataDir(), "prices", "ninja-cache.json"), "utf8")) as { entries?: Record<string, { body?: unknown }> };
@@ -157,6 +164,7 @@ function loadSavedPrices(): void {
   } catch {
     // Older snapshots still load. The next successful refresh fills weekly change.
   }
+  if (prices) notePricesChanged();
 }
 
 function savePrices(): void {
@@ -191,10 +199,14 @@ function managedPaths(): { poe1: string | null; poe2: string | null } {
   };
 }
 
-function publicState() {
+let priceRevision = 0;
+let lastBroadcastKey = "";
+let lastPriceRevisionSent = -1;
+
+function publicState(includePrices = true) {
   const snapshot = adapter?.snapshot() ?? { windows: [], processes: [], foregroundTitle: null };
   const paths = { poe1: resolveCheckerPath("poe1"), poe2: resolveCheckerPath("poe2") };
-  const decision = decideCheckerActions(snapshot, managedPaths(), checkerEnabled());
+  const decision = decideCheckerActions(snapshot, managedPaths(), checkerEnabled(), checkerHold());
   return {
     disclaimer: GGG_DISCLAIMER,
     platform: process.platform,
@@ -202,7 +214,8 @@ function publicState() {
     paths,
     downloads,
     decision,
-    prices,
+    prices: includePrices ? prices : undefined,
+    priceRevision,
     priceError,
     priceBusy,
     notice: lastNotice,
@@ -231,13 +244,31 @@ function pluginRecords() {
   return records;
 }
 
-function broadcast(): void {
-  const state = publicState();
-  mainWindow?.webContents.send("state:update", state);
+function broadcast(force = false): void {
+  const state = publicState(false);
   const games = [];
   if (state.decision.presence.poe1) games.push("PoE 1");
   if (state.decision.presence.poe2) games.push("PoE 2");
   tray?.setToolTip(games.length ? `Exile Tray · ${games.join(" + ")}` : "Exile Tray");
+  if (!mainWindow || mainWindow.isDestroyed() || !mainWindow.isVisible()) return;
+  const key = JSON.stringify(state);
+  if (force || key !== lastBroadcastKey) {
+    lastBroadcastKey = key;
+    mainWindow.webContents.send("state:update", state);
+  }
+  if (force || priceRevision !== lastPriceRevisionSent) {
+    lastPriceRevisionSent = priceRevision;
+    mainWindow.webContents.send("prices:update", {
+      priceRevision,
+      prices,
+      priceError,
+      priceBusy,
+    });
+  }
+}
+
+function notePricesChanged(): void {
+  priceRevision += 1;
 }
 
 function showWindow(): void {
@@ -267,6 +298,7 @@ function createWindow(): void {
   });
   mainWindow.loadFile(join(__dirname, "..", "renderer", "index.html"));
   mainWindow.once("ready-to-show", () => mainWindow?.show());
+  mainWindow.on("show", () => broadcast(true));
   mainWindow.on("close", (event) => {
     event.preventDefault();
     mainWindow?.hide();
@@ -382,8 +414,26 @@ async function runCheckerAction(game: GameId, action: string): Promise<void> {
       await shell.openExternal(url);
       return;
     }
+    if (action === "restart") {
+      heldQuit[game] = true;
+      const result = await restartChecker(checkerStopInput(game));
+      if (result === "started") heldQuit[game] = false;
+      lastNotice = result === "busy"
+        ? `${CHECKERS[game].displayName} is already restarting.`
+        : result === "failed"
+          ? `${CHECKERS[game].displayName} could not be stopped.`
+          : `Restarted ${CHECKERS[game].displayName}.`;
+      broadcast();
+      return;
+    }
     if (action === "quit") {
-      lastNotice = `${CHECKERS[game].displayName} can quit only from its own tray icon. Exile Tray does not force it shut.`;
+      heldQuit[game] = true;
+      const result = await quitChecker(checkerStopInput(game));
+      lastNotice = result === "busy"
+        ? `${CHECKERS[game].displayName} is already stopping.`
+        : result === "failed"
+          ? `${CHECKERS[game].displayName} could not be stopped.`
+          : `Quit ${CHECKERS[game].displayName}.`;
       broadcast();
     }
   } catch (error) {
@@ -404,6 +454,7 @@ function startWorker(): void {
       requestPrices(["poe1", "poe2"], true);
     } else if (message.type === "prices" && message.snapshot) {
       prices = mergePriceSnapshot(prices, message.snapshot);
+      notePricesChanged();
       priceBusy = false;
       const failed = [...prices.poe1.errors, ...prices.poe2.errors];
       priceError = failed.length && !prices.poe1.lines.length && !prices.poe2.lines.length
@@ -539,62 +590,86 @@ function onHotkey(): void {
 }
 
 async function handleHotkey(): Promise<void> {
-  if (overlay?.visible()) {
-    scanLive = false;
-    scanDismissed = true;
-    scanEpoch += 1;
-    overlay.hide();
+  if (overlay?.visible() || scanLive) {
+    dismissScanSession();
+    overlay?.hide();
     stopEscapePoll();
     return;
   }
+  const session = beginScanSession();
   hotkeyActive = true;
   hotkeyCaptureUsed = false;
-  beginScanSession();
+  if (scanJobs > 0) abandonScanWorker();
   try {
-    if (pluginOn("z-trade-expedition")) {
-      const title = adapter?.snapshot().foregroundTitle ?? "";
-      if (title === "Path of Exile 2" && scanNeedsPriceRefresh(bookUpdatedAt(prices, "poe2"), new Date(), settings.priceRefreshHours)) {
-        lastNotice = "Saved prices are older than the refresh interval. Updating from poe.ninja…";
-        overlay?.showScanning(null);
-        startEscapePoll();
-        broadcast();
-        await refreshAndWait(["poe2"], true);
-        overlay?.hideForCapture();
-        await delay(CAPTURE_SETTLE_MS);
+    await scanSessions.storage.run(session, async () => {
+      if (pluginOn("z-trade-expedition")) {
+        const title = adapter?.snapshot().foregroundTitle ?? "";
+        if (title === "Path of Exile 2" && scanNeedsPriceRefresh(bookUpdatedAt(prices, "poe2"), new Date(), settings.priceRefreshHours)) {
+          lastNotice = "Saved prices are older than the refresh interval. Updating from poe.ninja…";
+          overlay?.showScanning(null);
+          startEscapePoll();
+          broadcast();
+          await refreshAndWait(["poe2"], true);
+          if (!scanSessions.isCurrent(session)) return;
+          overlay?.hideForCapture();
+          await delay(CAPTURE_SETTLE_MS);
+        }
       }
-    }
-    if (!hotkeyHandlers.length) {
-      lastNotice = pluginOn("z-trade-altars")
-        ? "Z Trade Altars is not implemented yet."
-        : "No scan plugin is enabled. Install or turn on Z Trade Expedition in Options.";
-      showScanStatus(lastNotice);
-      broadcast();
-    }
-    for (const handler of hotkeyHandlers) {
-      await handler();
-    }
+      if (!scanSessions.isCurrent(session)) return;
+      if (!hotkeyHandlers.length) {
+        lastNotice = pluginOn("z-trade-altars")
+          ? "Z Trade Altars is not implemented yet."
+          : "No scan plugin is enabled. Install or turn on Z Trade Expedition in Options.";
+        showScanStatus(lastNotice);
+        broadcast();
+      }
+      for (const handler of hotkeyHandlers) {
+        await handler();
+      }
+    });
   } catch (error) {
+    if (!scanSessions.isCurrent(session)) return;
     const message = error instanceof Error ? error.message : String(error);
     lastNotice = message;
-    showScanStatus(message);
+    showScanStatus(message, session);
     broadcast();
   } finally {
-    scanLive = false;
-    hotkeyActive = false;
-    hotkeyCaptureUsed = false;
+    if (scanSessions.finish(session)) {
+      scanLive = false;
+      hotkeyActive = false;
+      hotkeyCaptureUsed = false;
+    }
   }
 }
 
-function beginScanSession(): void {
+function beginScanSession(): number {
+  const session = scanSessions.begin();
   scanLive = true;
   scanDismissed = false;
-  scanEpoch += 1;
+  scanEpoch = session;
   activeCapture = null;
   progressSlots = [];
+  return session;
 }
 
-function showScanStatus(message: string): void {
-  if (scanDismissed) return;
+function dismissScanSession(): void {
+  scanSessions.dismiss();
+  scanLive = false;
+  scanDismissed = true;
+  scanEpoch = scanSessions.id();
+  if (scanJobs > 0) abandonScanWorker();
+}
+
+function currentScanSession(): number | undefined {
+  return scanSessions.callerSession();
+}
+
+function scanSessionIsCurrent(session: number | undefined): boolean {
+  return session != null && scanSessions.canDraw(session);
+}
+
+function showScanStatus(message: string, session = currentScanSession()): void {
+  if (!scanSessions.canDraw(session)) return;
   overlay?.showStatus(message, settings.overlayTimeoutSeconds);
   startEscapePoll();
 }
@@ -603,8 +678,8 @@ function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-function applyScanProgress(progress: ScanProgress): void {
-  if (!scanLive || !overlay || !activeCapture) return;
+function applyScanProgress(progress: ScanProgress, session: number): void {
+  if (!scanSessions.canDraw(session) || !scanLive || !overlay || !activeCapture) return;
   if (progress.type === "rows") {
     progressImage = { width: progress.imageWidth, height: progress.imageHeight };
     progressSlots = progress.anchors.map((anchor) => ({
@@ -666,12 +741,14 @@ async function runRewardScan(): Promise<void> {
       broadcast();
       return;
     }
-    const imagePath = join(tmpdir(), `exile-tray-scan-${process.pid}.png`);
+    const session = currentScanSession() ?? scanSessions.id();
+    const imagePath = scanCapturePath(session);
     hotkeyCaptureUsed = true;
     const capture = await captureFocusedWindow(title, imagePath);
-    const scan = await scanInWorker(imagePath, cached);
+    const scan = await scanInWorker(imagePath, cached, settings.displayCurrency, session);
     recordScan(imagePath, scan);
-    if (scanLive) overlay?.show(capture, scan, settings.overlayTimeoutSeconds);
+    removeCaptureFile(imagePath);
+    if (scanSessions.canDraw(session)) overlay?.show(capture, scan, settings.overlayTimeoutSeconds);
     startEscapePoll();
     lastNotice = scan.found
       ? `Read ${scan.badges.filter((badge) => !badge.label && badge.priceText !== "?").length} priced rewards from the Runeshape panel.`
@@ -720,23 +797,58 @@ function restartScanWorker(): void {
   startScanWorker();
 }
 
-function scanInWorker(imagePath: string, priceLines: PriceLine[]): Promise<ScanResult> {
+function scanCapturePath(session: number): string {
+  return join(tmpdir(), `exile-tray-scan-${process.pid}-${session}.png`);
+}
+
+function removeCaptureFile(imagePath: string): void {
+  try {
+    unlinkSync(imagePath);
+  } catch {
+    // The capture is temporary. A failed scan may already have copied it.
+  }
+}
+
+function abandonScanWorker(): void {
+  const pending = [...pendingScanRejects];
+  pendingScanRejects.clear();
+  for (const reject of pending) reject(new Error("The previous reward scan was abandoned."));
+  const child = scanWorker;
+  scanWorker = null;
+  scanJobs = 0;
+  child?.removeAllListeners();
+  child?.kill();
+  startScanWorker();
+}
+
+function scanInWorker(imagePath: string, priceLines: PriceLine[], displayCurrency: string, session: number): Promise<ScanResult> {
   startScanWorker();
   const child = scanWorker;
   if (!child) return Promise.reject(new Error("The reward reader could not start."));
+  const requestId = ++scanRequestId;
   scanJobs += 1;
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
       cleanup();
       reject(new Error("Reading the reward panel timed out."));
     }, 20000);
-    const onMessage = (message: { type?: string; scan?: ScanResult; message?: string; progress?: ScanProgress }) => {
+    const fail = (error: Error) => {
+      cleanup();
+      reject(error);
+    };
+    pendingScanRejects.add(fail);
+    const onMessage = (message: { type?: string; requestId?: number; scan?: ScanResult; message?: string; progress?: ScanProgress }) => {
+      if (!workerMessageMatches(message.requestId, requestId)) return;
       if (message.type === "scan-progress" && message.progress) {
-        applyScanProgress(message.progress);
+        applyScanProgress(message.progress, session);
         return;
       }
       if (message.type === "scan-result" && message.scan) {
         cleanup();
+        if (!scanSessions.isCurrent(session)) {
+          reject(new Error("The previous reward scan was abandoned."));
+          return;
+        }
         resolve(message.scan);
       } else if (message.type === "scan-error") {
         cleanup();
@@ -747,8 +859,12 @@ function scanInWorker(imagePath: string, priceLines: PriceLine[]): Promise<ScanR
       cleanup();
       reject(new Error("The reward reader stopped. The tray and price checkers are unaffected."));
     };
+    let settled = false;
     const cleanup = () => {
+      if (settled) return;
+      settled = true;
       clearTimeout(timer);
+      pendingScanRejects.delete(fail);
       child.off("message", onMessage);
       child.off("exit", onExit);
       scanJobs = Math.max(0, scanJobs - 1);
@@ -761,11 +877,13 @@ function scanInWorker(imagePath: string, priceLines: PriceLine[]): Promise<ScanR
     child.on("exit", onExit);
     child.send({
       type: "scan",
+      requestId,
       imagePath,
       prices: priceLines,
       appRoot: app.getAppPath(),
-      displayCurrency: settings.displayCurrency,
+      displayCurrency,
       pluginRoot: plugins?.pluginFolder("z-trade-expedition") ?? undefined,
+      hostVersion: VERSION,
     });
   });
 }
@@ -821,7 +939,8 @@ async function readDismissKeys(script: string): Promise<{ escape: boolean; left:
 }
 
 async function captureFocusedWindow(title: string, imagePath: string) {
-  const epoch = scanEpoch;
+  const epoch = currentScanSession() ?? scanEpoch;
+  if (!scanSessions.canDraw(epoch)) throw new Error("The previous reward scan was abandoned.");
   overlay?.hideForCapture();
   try {
     let capture;
@@ -834,14 +953,13 @@ async function captureFocusedWindow(title: string, imagePath: string) {
       }
     }
     capture = capture ?? await captureGameWindow(captureScriptPath(app.getAppPath()), title, imagePath);
+    if (!scanSessions.canDraw(epoch)) throw new Error("The previous reward scan was abandoned.");
     activeCapture = capture;
-    if (scanLive && scanEpoch === epoch) {
-      overlay?.showScanning(capture);
-      startEscapePoll();
-    }
+    overlay?.showScanning(capture);
+    startEscapePoll();
     return capture;
   } catch (error) {
-    if (scanLive && scanEpoch === epoch) showScanStatus(error instanceof Error ? error.message : String(error));
+    if (scanSessions.canDraw(epoch)) showScanStatus(error instanceof Error ? error.message : String(error));
     throw error;
   }
 }
@@ -858,7 +976,10 @@ function tick(): void {
     const snapshot = adapter?.snapshot() ?? { windows: [], processes: [], foregroundTitle: null };
     locator?.rememberRunning("poe1", snapshot.processes);
     locator?.rememberRunning("poe2", snapshot.processes);
-    const decision = decideCheckerActions(snapshot, managedPaths(), checkerEnabled());
+    const presence = detectGames(snapshot);
+    if (!presence.poe1 && !checkerRestartBusy("poe1")) heldQuit.poe1 = false;
+    if (!presence.poe2 && !checkerRestartBusy("poe2")) heldQuit.poe2 = false;
+    const decision = decideCheckerActions(snapshot, managedPaths(), checkerEnabled(), checkerHold());
     for (const action of decision.actions) {
       if (action.type === "start") {
         const last = lastStartAt[action.game] ?? 0;
@@ -875,6 +996,43 @@ function tick(): void {
   } catch (error) {
     lastNotice = error instanceof Error ? error.message : String(error);
   }
+}
+
+function checkerHold() {
+  return {
+    poe1: heldQuit.poe1 || checkerRestartBusy("poe1"),
+    poe2: heldQuit.poe2 || checkerRestartBusy("poe2"),
+  };
+}
+
+function checkerStopInput(game: GameId) {
+  let listen: Promise<{ pids: number[]; ports: number[] }> | null = null;
+  const readListen = () => {
+    if (!listen) listen = readCheckerListenInfo(game, app.getAppPath());
+    return listen;
+  };
+  const runtime: CheckerRuntime = {
+    pids: async () => (await readListen()).pids,
+    alive: (pid) => checkerPidAlive(pid),
+    verifiedPort: async () => verifiedPortFromListen((await readListen()).ports),
+    sendQuit: (port) => sendCheckerQuit(port),
+    terminateTree: (pid) => terminateCheckerTree(pid),
+    launch: async () => {
+      const exePath = locator?.path(game, adapter?.snapshot().processes ?? []) ?? null;
+      if (!exePath) throw new Error(`${CHECKERS[game].displayName} is not installed.`);
+      startChecker(game, exePath);
+    },
+    sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+    now: () => Date.now(),
+    log: (message) => logEvent(message),
+  };
+  return {
+    key: game,
+    name: CHECKERS[game].displayName,
+    configPath: join(officialConfigDir(game), "config.json"),
+    backupDir: join(dataDir(), "checker-backups", game),
+    runtime,
+  };
 }
 
 function startChecker(game: GameId, exePath: string): void {
@@ -981,7 +1139,7 @@ function makePluginHost(pluginId: string, setTray: (items: TrayMenuItem[]) => vo
           throw new Error("Focus a Path of Exile window before capturing.");
         }
         hotkeyCaptureUsed = true;
-        const imagePath = join(tmpdir(), `exile-tray-plugin-${process.pid}.png`);
+        const imagePath = scanCapturePath(currentScanSession() ?? scanSessions.id());
         return captureFocusedWindow(title, imagePath);
       },
     },
@@ -994,7 +1152,7 @@ function makePluginHost(pluginId: string, setTray: (items: TrayMenuItem[]) => vo
     },
     overlay: {
       showBadges(capture, badges, status) {
-        if (scanDismissed) return;
+        if (!scanSessionIsCurrent(currentScanSession()) || scanDismissed) return;
         overlay?.showBadges(
           capture,
           capture.width,
@@ -1007,7 +1165,7 @@ function makePluginHost(pluginId: string, setTray: (items: TrayMenuItem[]) => vo
         startEscapePoll();
       },
       showScan(capture, scan) {
-        if (scanDismissed) return;
+        if (!scanSessionIsCurrent(currentScanSession()) || scanDismissed) return;
         overlay?.show(capture, scan as ScanResult, settings.overlayTimeoutSeconds);
         startEscapePoll();
       },
@@ -1015,27 +1173,28 @@ function makePluginHost(pluginId: string, setTray: (items: TrayMenuItem[]) => vo
         showScanStatus(message);
       },
       hide() {
-        scanLive = false;
-        scanDismissed = true;
+        if (!scanSessions.isCurrent(currentScanSession() ?? -1)) return;
+        dismissScanSession();
         overlay?.hide();
         stopEscapePoll();
       },
     },
     scan: {
-      async run(imagePath, priceLines, displayCurrency) {
-        const previous = settings.displayCurrency;
-        settings = { ...settings, displayCurrency: sanitizeDisplayCurrency(displayCurrency) };
+      async run(imagePath, priceLines, _displayCurrency) {
+        const session = currentScanSession() ?? scanSessions.id();
         try {
-          const scan = await scanInWorker(imagePath, priceLines as PriceLine[]);
+          const scan = await scanInWorker(imagePath, priceLines as PriceLine[], settings.displayCurrency, session);
+          if (!scanSessions.isCurrent(session)) throw new Error("The previous reward scan was abandoned.");
           recordScan(imagePath, scan);
+          removeCaptureFile(imagePath);
           return scan;
         } catch (error) {
+          if (!scanSessions.isCurrent(session)) throw error;
           saveFailedCapture(dataDir(), imagePath);
+          removeCaptureFile(imagePath);
           logEvent(`scan failed ${error instanceof Error ? error.message : String(error)}`);
           showScanStatus(error instanceof Error ? error.message : String(error));
           throw error;
-        } finally {
-          settings = { ...settings, displayCurrency: previous };
         }
       },
     },
@@ -1233,8 +1392,7 @@ if (!gotLock) {
     overlay = new PriceOverlay();
     overlay.prepare();
     overlay.onHidden(() => {
-      scanLive = false;
-      scanDismissed = true;
+      dismissScanSession();
       stopEscapePoll();
     });
     if (process.platform === "win32") {

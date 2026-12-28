@@ -1,7 +1,7 @@
 import { GameId } from "../types.js";
 import { CHECKERS } from "../checkers.js";
 
-export type CheckerTrayActionId = "settings-league" | "open-browser" | "open-config" | "quit";
+export type CheckerTrayActionId = "settings-league" | "open-browser" | "open-config" | "restart" | "quit";
 
 export interface CheckerTrayAction {
   id: CheckerTrayActionId;
@@ -40,10 +40,16 @@ export function checkerTrayActions(game: GameId): CheckerTrayAction[] {
       reason: `Opens the official config folder for ${name}.`,
     },
     {
+      id: "restart",
+      label: "Restart",
+      available: true,
+      reason: `Quits ${name} through its local page, then starts it again the same way Exile Tray normally launches it.`,
+    },
+    {
       id: "quit",
       label: "Quit",
-      available: false,
-      reason: `${name} can quit only from its own tray menu. It has no command-line quit, and forcing it shut can damage config.json.`,
+      available: true,
+      reason: `Quits ${name} through its local page. Exile Tray does not start it again until the game is next started or Restart is chosen.`,
     },
   ];
 }

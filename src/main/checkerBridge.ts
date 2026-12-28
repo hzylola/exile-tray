@@ -26,18 +26,67 @@ export function officialOverlayKey(game: GameId, appData = process.env.APPDATA ?
 }
 
 export async function findCheckerBrowserUrl(game: GameId, appRoot: string): Promise<string> {
-  if (process.platform !== "win32") {
-    throw new Error("Opening the checker page needs Windows.");
+  const port = await findVerifiedCheckerPort(game, appRoot);
+  if (port == null) {
+    throw new Error(`${CHECKERS[game].displayName} is not serving its local page. Start the checker, then try again.`);
   }
-  const processName = CHECKERS[game].processNames[0];
-  const ports = await listCheckerPorts(listenScriptPath(appRoot), processName);
-  for (const port of ports) {
-    if (await portServesChecker(port)) return checkerBrowserUrl(port);
-  }
-  throw new Error(`${CHECKERS[game].displayName} is not serving its local page. Start the checker, then try again.`);
+  return checkerBrowserUrl(port);
 }
 
-function listCheckerPorts(scriptPath: string, processName: string): Promise<number[]> {
+/** Same port lookup as Open in Browser, and only a port whose /config returns a version. */
+export async function findVerifiedCheckerPort(game: GameId, appRoot: string): Promise<number | null> {
+  const listen = await readCheckerListenInfo(game, appRoot);
+  return verifiedPortFromListen(listen.ports);
+}
+
+export async function readCheckerListenInfo(game: GameId, appRoot: string): Promise<{ pids: number[]; ports: number[] }> {
+  if (process.platform !== "win32") return { pids: [], ports: [] };
+  const parsed = await readCheckerListen(listenScriptPath(appRoot), CHECKERS[game].processNames[0]);
+  return { pids: asNumberList(parsed.pids), ports: asNumberList(parsed.ports) };
+}
+
+export async function verifiedPortFromListen(ports: number[]): Promise<number | null> {
+  for (const port of ports) {
+    if (await portServesChecker(port)) return port;
+  }
+  return null;
+}
+
+export function checkerPidAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
+function asNumberList(value: unknown): number[] {
+  const items = Array.isArray(value) ? value : value == null ? [] : [value];
+  return items.map((item) => Number(item)).filter((item) => Number.isFinite(item));
+}
+
+export function sendCheckerQuit(port: number): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const socket = new WebSocket(`ws://127.0.0.1:${port}/events`);
+    const timer = setTimeout(() => {
+      socket.close();
+      reject(new Error("The checker quit request timed out."));
+    }, 3000);
+    socket.addEventListener("open", () => {
+      socket.send(JSON.stringify({ name: "CLIENT->MAIN::user-action", payload: { action: "quit" } }));
+      clearTimeout(timer);
+      socket.close();
+      resolve();
+    });
+    socket.addEventListener("error", () => {
+      clearTimeout(timer);
+      reject(new Error("The checker quit request could not connect."));
+    });
+  });
+}
+
+function readCheckerListen(scriptPath: string, processName: string): Promise<{ ports?: unknown; pids?: unknown }> {
   return new Promise((resolve, reject) => {
     const child = spawn(
       "powershell.exe",
@@ -70,12 +119,19 @@ function listCheckerPorts(scriptPath: string, processName: string): Promise<numb
         return;
       }
       try {
-        const parsed = JSON.parse(line) as { ports?: number[] };
-        resolve(Array.isArray(parsed.ports) ? parsed.ports.filter((port) => Number.isFinite(port)) : []);
+        resolve(JSON.parse(line) as { ports?: number[]; pids?: number[] });
       } catch (error) {
         reject(error instanceof Error ? error : new Error(String(error)));
       }
     });
+  });
+}
+
+export function terminateCheckerTree(pid: number): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const child = spawn("taskkill", ["/PID", String(pid), "/T", "/F"], { windowsHide: true });
+    child.on("error", reject);
+    child.on("close", () => resolve());
   });
 }
 
@@ -85,7 +141,8 @@ async function portServesChecker(port: number): Promise<boolean> {
   try {
     const response = await fetch(`http://127.0.0.1:${port}/config`, { signal: controller.signal });
     if (!response.ok) return false;
-    return configLooksLikeChecker(await response.json());
+    const body = await response.json() as { version?: unknown };
+    return configLooksLikeChecker(body) && typeof body.version === "string" && body.version.trim().length > 0;
   } catch {
     return false;
   } finally {

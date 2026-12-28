@@ -2,24 +2,29 @@ const layer = document.getElementById("layer");
 
 window.exileOverlay.onUpdate((payload) => {
   layer.innerHTML = "";
-  if (payload && payload.scanning) {
-    const pill = document.createElement("div");
-    pill.className = "pill scanning";
-    pill.textContent = "Scanning…";
-    layer.appendChild(pill);
-  }
-  if (!payload || (!payload.scanning && (!payload.found || !payload.badges || payload.badges.length === 0))) {
-    if (!(payload && payload.scanning)) {
+  if (payload && !payload.clear) {
+    if (payload.scanning) {
       const pill = document.createElement("div");
-      pill.className = "pill";
-      pill.textContent = (payload && payload.status) || "Runeshape panel not found";
+      pill.className = "pill scanning";
+      pill.textContent = "Scanning…";
       layer.appendChild(pill);
     }
-    if (!payload || !payload.badges || payload.badges.length === 0) return;
+    if (!payload.scanning && (!payload.found || !payload.badges || payload.badges.length === 0)) {
+      const pill = document.createElement("div");
+      pill.className = "pill";
+      pill.textContent = payload.status || "Runeshape panel not found";
+      layer.appendChild(pill);
+    }
+    for (const badge of payload.badges || []) {
+      layer.appendChild(renderBadge(badge));
+    }
   }
-  for (const badge of payload.badges || []) {
-    layer.appendChild(renderBadge(badge));
-  }
+  const paintId = payload && payload.paintId;
+  requestAnimationFrame(() => {
+    requestAnimationFrame(() => {
+      window.exileOverlay.painted(paintId);
+    });
+  });
 });
 
 function renderBadge(badge) {

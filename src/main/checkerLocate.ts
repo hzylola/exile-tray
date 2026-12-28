@@ -42,12 +42,12 @@ export class CheckerLocator {
   path(game: GameId, processes: ProcessInfo[] = []): string | null {
     this.rememberRunning(game, processes);
     const cached = this.cache[game];
-    if (cached?.path && existsSync(cached.path) && Date.now() - cached.at < EXPENSIVE_TTL_MS) {
+    if (cached && Date.now() - cached.at < EXPENSIVE_TTL_MS && (!cached.path || existsSync(cached.path))) {
       return cached.path;
     }
     const resolved = this.resolve(game, processes);
     this.cache[game] = { ...resolved, at: Date.now() };
-    if (!resolved.path || Date.now() - this.expensiveAt > EXPENSIVE_TTL_MS) {
+    if (Date.now() - this.expensiveAt > EXPENSIVE_TTL_MS) {
       void this.refreshExpensive();
     }
     return resolved.path;

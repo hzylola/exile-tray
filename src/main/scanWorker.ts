@@ -2,18 +2,21 @@ import { readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { join } from "node:path";
-import { DisplayCurrency } from "../core/prices/displayCurrency.js";
+import { DisplayCurrency, sanitizeDisplayCurrency } from "../core/prices/displayCurrency.js";
 import { PriceLine } from "../core/prices/types.js";
+import { shouldUsePluginScan } from "../core/plugins/scanLib.js";
 import { createOcrPool, createTesseractEngine, resolveTesseract, warmupOcr } from "../core/recognition/ocr.js";
 import { ScanProgress, scanRuneshapeImage } from "../core/recognition/scan.js";
 
 interface ScanMessage {
   type?: string;
+  requestId?: number;
   imagePath?: string;
   prices?: PriceLine[];
   appRoot?: string;
   displayCurrency?: DisplayCurrency;
   pluginRoot?: string;
+  hostVersion?: string;
 }
 
 function send(message: unknown): void {
@@ -38,27 +41,31 @@ process.on("message", async (message: ScanMessage) => {
     if (location.tessdataDir) process.env.EXILE_TESSDATA = location.tessdataDir;
     const bytes = await readFile(message.imagePath);
     const scan = await scanWithPluginOrHost(bytes, message);
-    send({ type: "scan-result", scan });
+    send({ type: "scan-result", requestId: message.requestId, scan });
   } catch (error) {
-    send({ type: "scan-error", message: error instanceof Error ? error.message : String(error) });
+    send({ type: "scan-error", requestId: message.requestId, message: error instanceof Error ? error.message : String(error) });
   }
 });
 
 async function scanWithPluginOrHost(bytes: Buffer, message: ScanMessage) {
   const options = {
     prices: message.prices ?? [],
-    displayCurrency: message.displayCurrency ?? "ecd",
+    displayCurrency: sanitizeDisplayCurrency(message.displayCurrency ?? "ecd"),
     ocr,
-    onProgress: (progress: ScanProgress) => send({ type: "scan-progress", progress }),
+    onProgress: (progress: ScanProgress) => send({ type: "scan-progress", requestId: message.requestId, progress }),
   };
   if (message.pluginRoot) {
     const require = createRequire(join(message.pluginRoot, "index.cjs"));
     const modulePath = join(message.pluginRoot, "lib", "core", "recognition", "scan.js");
     try {
-      forgetPluginModules(message.pluginRoot);
-      const pluginScan = require(modulePath) as { scanRuneshapeImage?: typeof scanRuneshapeImage };
-      if (typeof pluginScan.scanRuneshapeImage === "function") {
-        return pluginScan.scanRuneshapeImage(bytes, options);
+      const pluginVersion = readPluginVersion(message.pluginRoot);
+      const displaySource = readOptional(join(message.pluginRoot, "lib", "core", "prices", "displayCurrency.js"));
+      if (shouldUsePluginScan(pluginVersion, message.hostVersion ?? "", displaySource)) {
+        forgetPluginModules(message.pluginRoot);
+        const pluginScan = require(modulePath) as { scanRuneshapeImage?: typeof scanRuneshapeImage };
+        if (typeof pluginScan.scanRuneshapeImage === "function") {
+          return pluginScan.scanRuneshapeImage(bytes, options);
+        }
       }
     } catch {
       // Fall back to the scan code shipped with the host.
@@ -75,6 +82,14 @@ function forgetPluginModules(pluginRoot: string): void {
     if (cached.startsWith(pluginRoot)) delete require.cache[cached];
   }
   loadedPluginKey = key;
+}
+
+function readOptional(path: string): string | null {
+  try {
+    return readFileSync(path, "utf8");
+  } catch {
+    return null;
+  }
 }
 
 function readPluginVersion(pluginRoot: string): string {

@@ -174,8 +174,10 @@ describe("tray menu", () => {
     expect(awakened[0]).toBe("Settings/League");
     expect(awakened[1]).toBe("Open in Browser");
     expect(awakened[2]).toBe("Open config folder");
-    expect(awakened[3]).toMatch(/Quit/);
-    expect(menu[0].submenu?.[3].enabled).toBe(false);
+    expect(awakened[3]).toBe("Restart");
+    expect(awakened[4]).toBe("Quit");
+    expect(menu[0].submenu?.[3].enabled).toBe(true);
+    expect(menu[0].submenu?.[4].enabled).toBe(true);
     expect(menu[2].submenu?.[1].label).toMatch(/not implemented/);
   });
 
@@ -188,14 +190,15 @@ describe("tray menu", () => {
 });
 
 describe("official checker tray actions", () => {
-  it("marks Quit as unavailable and the other three actions as available", () => {
+  it("offers Restart and Quit along with the other checker actions", () => {
     const actions = checkerTrayActions("poe1");
     expect(actions.filter((action) => action.available).map((action) => action.id)).toEqual([
       "settings-league",
       "open-browser",
       "open-config",
+      "restart",
+      "quit",
     ]);
-    expect(actions.find((action) => action.id === "quit")?.available).toBe(false);
     expect(settingsLeagueMessage("poe2", "Shift + Space")).toContain("Path of Exile 2");
     expect(readOverlayKey('{"overlayKey":"Ctrl + D"}')).toBe("Ctrl + D");
     expect(readOverlayKey(null)).toBe("Shift + Space");

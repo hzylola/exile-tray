@@ -13,6 +13,10 @@ let optionsError = "";
 let hotkeyMessage = "";
 let hotkeyStatusError = "";
 let hotkeyRecording = false;
+let statusRenderKey = "";
+let pluginRenderKey = "";
+let priceRenderKey = "";
+let currencyMessage = "";
 
 document.getElementById("disclaimer").textContent =
   "This product isn't affiliated with or endorsed by Grinding Gear Games in any way.";
@@ -24,6 +28,9 @@ for (const button of document.querySelectorAll("nav button")) {
 function showTab(tab) {
   for (const other of document.querySelectorAll("nav button")) other.classList.toggle("active", other.dataset.tab === tab);
   for (const section of document.querySelectorAll(".tab")) section.classList.toggle("active", section.id === tab);
+  if (tab === "prices") renderPrices();
+  if (tab === "options") renderOptions();
+  if (tab === "status") renderStatus();
 }
 
 function gameName(game) {
@@ -58,6 +65,17 @@ function renderStatus() {
     root.textContent = "Starting…";
     return;
   }
+  const statusKey = JSON.stringify({
+    presence: state.decision?.presence,
+    actions: state.decision?.actions,
+    paths: state.paths,
+    plugins: (state.plugins || []).map((plugin) => [plugin.manifest.id, plugin.status]),
+    downloads: state.downloads,
+    notice: state.notice,
+    platform: state.platform,
+  });
+  if (statusKey === statusRenderKey && root.childElementCount) return;
+  statusRenderKey = statusKey;
   const presence = state.decision.presence;
   const lines = [];
   lines.push(`<div class="card"><strong>Games</strong><p>Path of Exile: ${presence.poe1 ? "running" : "not running"}</p><p>Path of Exile 2: ${presence.poe2 ? "running" : "not running"}</p>`);
@@ -200,6 +218,20 @@ function updatePrices(root) {
     if (!query) return true;
     return `${line.name} ${variantText(line.variant)}`.toLowerCase().includes(query);
   }).slice(0, 300);
+  const currency = state?.settings?.displayCurrency || "ecd";
+  const rowKey = JSON.stringify({
+    priceGame,
+    priceQuery,
+    priceCategory,
+    currency,
+    revision: state?.priceRevision ?? 0,
+    updated: book?.updatedAt ?? null,
+    count: lines.length,
+    busy: Boolean(state?.priceBusy),
+    error: state?.priceError || "",
+    bookErrors: book?.errors || [],
+  });
+  const rowsUnchanged = priceRenderKey === rowKey && root.querySelector("#price-rows")?.childElementCount === rows.length;
 
   root.querySelectorAll("[data-game]").forEach((button) => {
     button.classList.toggle("primary", button.dataset.game === priceGame);
@@ -228,6 +260,9 @@ function updatePrices(root) {
   } else if (document.activeElement !== category && category.value !== priceCategory) {
     category.value = priceCategory;
   }
+
+  if (rowsUnchanged) return;
+  priceRenderKey = rowKey;
 
   // Currency rates depend on the whole table. Computing them once keeps a
   // PoE 1 switch from repeating that scan for every visible row.
@@ -302,6 +337,12 @@ function renderPluginList() {
   const list = document.getElementById("plugin-list");
   if (!list) return;
   const plugins = state.plugins || [];
+  const pluginKey = JSON.stringify({
+    plugins: plugins.map((plugin) => [plugin.manifest.id, plugin.manifest.name, plugin.manifest.description, plugin.status, plugin.error, plugin.source]),
+    catalog: state.catalog || [],
+  });
+  if (pluginKey === pluginRenderKey && list.childElementCount) return;
+  pluginRenderKey = pluginKey;
   list.innerHTML = plugins.map((plugin) => `
           <div class="plugin-row">
             <div>
@@ -360,14 +401,17 @@ function renderOptions(force = false) {
       <label for="league-poe2">Path of Exile 2 league</label>
       <select id="league-poe2">${leagueOptions("poe2", draft.leaguePoe2)}</select>
       <label for="display-currency">Currency used to display prices</label>
-      <select id="display-currency">
-        <option value="ecd" ${draft.displayCurrency === "ecd" ? "selected" : ""}>Exalted + Chaos + Divine</option>
-        <option value="cd" ${draft.displayCurrency === "cd" ? "selected" : ""}>Chaos + Divine</option>
-        <option value="auto" ${draft.displayCurrency === "auto" ? "selected" : ""}>Auto</option>
-        <option value="divine" ${draft.displayCurrency === "divine" ? "selected" : ""}>Divine</option>
-        <option value="exalted" ${draft.displayCurrency === "exalted" ? "selected" : ""}>Exalted</option>
-        <option value="chaos" ${draft.displayCurrency === "chaos" ? "selected" : ""}>Chaos</option>
-      </select>
+      <div class="row">
+        <select id="display-currency">
+          <option value="ecd" ${draft.displayCurrency === "ecd" ? "selected" : ""}>Exalted + Chaos + Divine</option>
+          <option value="cd" ${draft.displayCurrency === "cd" ? "selected" : ""}>Chaos + Divine</option>
+          <option value="auto" ${draft.displayCurrency === "auto" ? "selected" : ""}>Auto</option>
+          <option value="divine" ${draft.displayCurrency === "divine" ? "selected" : ""}>Divine</option>
+          <option value="exalted" ${draft.displayCurrency === "exalted" ? "selected" : ""}>Exalted</option>
+          <option value="chaos" ${draft.displayCurrency === "chaos" ? "selected" : ""}>Chaos</option>
+        </select>
+        <span id="currency-status" class="good">${escapeHtml(currencyMessage)}</span>
+      </div>
       <label for="refresh-hours">Hours before a scan may download prices again</label>
       <input id="refresh-hours" type="text" value="${escapeAttr(draft.priceRefreshHours)}" />
       <p class="muted">Exile Tray updates poe.ninja when it starts. A scan uses the saved prices, and downloads again only when that copy is older than this interval. If a download fails, the saved prices stay in use. The interval can be from 1 to 168 hours.</p>
@@ -400,6 +444,12 @@ function renderOptions(force = false) {
   `;
   renderPluginList();
   root.querySelectorAll("input, select").forEach((field) => {
+    if (field.id === "display-currency") {
+      field.addEventListener("change", () => {
+        void saveDisplayCurrency();
+      });
+      return;
+    }
     field.addEventListener("input", markOptionsDirty);
     field.addEventListener("change", markOptionsDirty);
   });
@@ -527,6 +577,31 @@ async function applyHotkey(hotkey) {
   renderOptions(true);
 }
 
+async function saveDisplayCurrency() {
+  const currency = document.getElementById("display-currency")?.value || "ecd";
+  const status = document.getElementById("currency-status");
+  const result = await api.saveSettings({ displayCurrency: currency });
+  if (!result?.ok) {
+    currencyMessage = "";
+    if (status) {
+      status.className = "bad";
+      status.textContent = result?.error || "The display currency could not be saved.";
+    }
+    return;
+  }
+  if (state) state.settings = result.settings;
+  const form = readOptionsForm();
+  form.displayCurrency = result.settings.displayCurrency;
+  const saved = draftFromSettings(result.settings);
+  optionsView = { dirty: !draftsEqual(form, saved), mounted: true, draft: form };
+  currencyMessage = "Saved";
+  if (status) {
+    status.className = "good";
+    status.textContent = currencyMessage;
+  }
+  priceRenderKey = "";
+}
+
 async function saveOptions() {
   const draft = readOptionsForm();
   const result = await api.saveSettings({
@@ -639,8 +714,22 @@ api.getState().then((next) => {
   render();
 });
 api.onState((next) => {
-  state = next;
+  const prices = next.prices ?? state?.prices ?? null;
+  const priceRevision = next.priceRevision ?? state?.priceRevision ?? 0;
+  state = { ...next, prices, priceRevision };
   renderStatus();
+  if (document.getElementById("prices").classList.contains("active")) renderPrices();
+  if (document.getElementById("options").classList.contains("active")) renderOptions();
+});
+api.onPrices((payload) => {
+  if (!state) return;
+  state = {
+    ...state,
+    prices: payload.prices,
+    priceRevision: payload.priceRevision,
+    priceError: payload.priceError,
+    priceBusy: payload.priceBusy,
+  };
   if (document.getElementById("prices").classList.contains("active")) renderPrices();
   if (document.getElementById("options").classList.contains("active")) renderOptions();
 });

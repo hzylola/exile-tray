@@ -19,8 +19,8 @@ if ($pids.Count -gt 0) {
     if ($line -notmatch "^\s*TCP\s+(\S+):(\d+)\s+\S+\s+LISTENING\s+(\d+)\s*$") { continue }
     $address = $Matches[1]
     $port = [int]$Matches[2]
-    $pid = [int]$Matches[3]
-    if ($pids -notcontains $pid) { continue }
+    $ownerPid = [int]$Matches[3]
+    if ($pids -notcontains $ownerPid) { continue }
     if ($address -ne "127.0.0.1" -and $address -ne "0.0.0.0" -and $address -ne "[::1]" -and $address -ne "::") { continue }
     if (-not $ports.Contains($port)) { $ports.Add($port) }
   }

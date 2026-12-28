@@ -57,7 +57,7 @@ function checkerNode(game: GameId, label: string, enabled: boolean): TrayMenuNod
     enabled,
     submenu: checkerTrayActions(game).map((action) => ({
       id: `${game}:${action.id}`,
-      label: action.available ? action.label : `${action.label} (use the checker's own tray icon)`,
+      label: action.label,
       enabled: enabled && action.available,
     })),
   };

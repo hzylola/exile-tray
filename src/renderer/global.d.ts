@@ -17,6 +17,7 @@ declare global {
       checkForUpdates: () => Promise<unknown>;
       openPluginsFolder: () => Promise<unknown>;
       onState: (callback: (state: unknown) => void) => void;
+      onPrices: (callback: (payload: unknown) => void) => void;
       onTab: (callback: (tab: string) => void) => void;
     };
   }

@@ -8,8 +8,8 @@ This product isn't affiliated with or endorsed by Grinding Gear Games in any way
 
 Download the latest release from [GitHub Releases](https://github.com/hzylola/exile-tray/releases):
 
-- `ExileTray-0.4.6-win-x64.exe` — Setup installer. This build can update itself.
-- `ExileTray-0.4.6-portable.exe` — runs without installing Exile Tray. This build checks for updates and opens the release page. It does not replace itself.
+- `ExileTray-0.4.7-win-x64.exe` — Setup installer. This build can update itself.
+- `ExileTray-0.4.7-portable.exe` — runs without installing Exile Tray. This build checks for updates and opens the release page. It does not replace itself.
 
 Windows SmartScreen may warn because the files are not signed.
 
@@ -40,7 +40,7 @@ Z Trade Altars is a plugin slot. Ritual recognition is not implemented yet.
 
 Both Awakened PoE Trade and Exiled Exchange 2 use the same tray menu: Settings/League, Open in Browser, Open config folder, and Quit.
 
-Exile Tray can show the same Settings/League reminder, open the official config folder, and open the checker's local page when that checker is running. Quit stays on the checker's own tray icon, because neither app has a command-line quit, and forcing it shut can damage `config.json`.
+Exile Tray can show the same Settings/League reminder, open the official config folder, and open the checker's local page when that checker is running. Restart and Quit ask that checker to quit through its local page, after backing up a valid `config.json`. If the checker stays open, Exile Tray stops only that checker's processes. After Quit, Exile Tray does not start that checker again until the game is next started or Restart is chosen.
 
 Those official apps keep their own tray icons. Exile Tray cannot hide them without modifying the official apps.
 

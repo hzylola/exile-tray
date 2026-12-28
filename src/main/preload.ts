@@ -17,6 +17,9 @@ contextBridge.exposeInMainWorld("exileTray", {
   onState: (callback: (state: unknown) => void) => {
     ipcRenderer.on("state:update", (_event, state) => callback(state));
   },
+  onPrices: (callback: (payload: unknown) => void) => {
+    ipcRenderer.on("prices:update", (_event, payload) => callback(payload));
+  },
   onTab: (callback: (tab: string) => void) => {
     ipcRenderer.on("ui:tab", (_event, tab) => callback(tab));
   },
