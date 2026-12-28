@@ -22,6 +22,7 @@ import { parseHotkey, shouldRegisterHotkey, validateHotkey } from "../core/hotke
 import { emptyPluginState } from "../core/plugins/state.js";
 import { PluginHost, TrayMenuItem } from "../core/plugins/types.js";
 import { bookUpdatedAt, mergePriceSnapshot, normalizeSnapshot } from "../core/prices/snapshot.js";
+import { reparseSnapshotFromCache, snapshotNeedsChangeData } from "../core/prices/reparse.js";
 import { scanNeedsPriceRefresh } from "../core/prices/refreshPolicy.js";
 import { recognizeRewardImage } from "../core/recognition/recognize.js";
 import { createTesseractEngine } from "../core/recognition/ocr.js";
@@ -67,7 +68,7 @@ const CAPTURE_SETTLE_MS = 80;
 let scanEpoch = 0;
 let activeCapture: { x: number; y: number; width: number; height: number; path?: string; title?: string } | null = null;
 let progressImage = { width: 1, height: 1 };
-let progressSlots: Array<{ x: number; y: number; priceText: string; detail?: string | null; tier?: string | null; placeholder?: boolean; low?: { text: string; tier: string } | null; high?: { text: string; tier: string } | null } | null> = [];
+let progressSlots: Array<{ x: number; y: number; priceText: string; detail?: string | null; tier?: string | null; placeholder?: boolean; low?: { text: string; tier: string } | null; high?: { text: string; tier: string } | null; trend?: string | null; sizePx?: number | null } | null> = [];
 let escapeTimer: NodeJS.Timeout | null = null;
 let windowsHost: WindowsHost | null = null;
 let clickDismiss: ClickDismissState = { ignoreHeld: false };
@@ -147,6 +148,14 @@ function loadSavedPrices(): void {
     prices = normalizeSnapshot(JSON.parse(readFileSync(snapshotPath(), "utf8")), settings.ninjaBaseUrl);
   } catch {
     prices = null;
+  }
+  if (!prices || !snapshotNeedsChangeData(prices)) return;
+  try {
+    const cache = JSON.parse(readFileSync(join(dataDir(), "prices", "ninja-cache.json"), "utf8")) as { entries?: Record<string, { body?: unknown }> };
+    prices = reparseSnapshotFromCache(prices, cache, settings.ninjaBaseUrl);
+    savePrices();
+  } catch {
+    // Older snapshots still load. The next successful refresh fills weekly change.
   }
 }
 
@@ -614,6 +623,8 @@ function applyScanProgress(progress: ScanProgress): void {
         tier: progress.badge.tier,
         low: progress.badge.low,
         high: progress.badge.high,
+        trend: progress.badge.trend,
+        sizePx: progress.badge.sizePx,
       }
       : null;
     progressSlots[progress.index] = anchor;

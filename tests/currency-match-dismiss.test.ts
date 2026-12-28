@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { clickDismissStart, noteOverlayClick } from "../src/core/overlayDismiss.js";
-import { formatDisplay, ratesFromLines } from "../src/core/prices/displayCurrency.js";
+import { badgeFontPx, formatDisplay, ratesFromLines, trendMark } from "../src/core/prices/displayCurrency.js";
 import { formatMatchedPrice, matchPriceName } from "../src/core/recognition/matchPrice.js";
 import { parseRewardLine } from "../src/core/recognition/parseReward.js";
 import { migrateLoadedSettings, sanitizeSettings } from "../src/core/settings.js";
@@ -63,6 +63,32 @@ describe("display currency tiers", () => {
     const chaos = formatMatchedPrice(match, 1, "chaos", poe2);
     expect(chaos?.low?.text).toMatch(/chaos$/);
     expect(chaos?.high?.text).toMatch(/chaos$/);
+  });
+
+  it("shows chaos below one divine in Chaos + Divine mode", () => {
+    expect(formatDisplay({ divine: 0.2, exalted: 3, chaos: 0.4 }, "cd", poe2)).toEqual({ text: "0.40 chaos", tier: "chaos" });
+    expect(formatDisplay({ divine: 0.0002, exalted: 0.01, chaos: 0.004 }, "cd", poe2)).toEqual({ text: "<0.01 chaos", tier: "chaos" });
+    expect(formatDisplay({ divine: 1.2, exalted: 444, chaos: 18 }, "cd", poe2)).toEqual({ text: "1.2 div", tier: "divine" });
+    const lines = [
+      { ...fixture.lines[0], name: "Uncut Spirit Gem (Level 4)", kind: "exchange" as const, divineValue: 0.02, exaltedValue: 1, chaosValue: 0.4 },
+      { ...fixture.lines[0], name: "Uncut Spirit Gem (Level 20)", kind: "exchange" as const, divineValue: 3.3, exaltedValue: 1221, chaosValue: 77.55 },
+    ];
+    const range = formatMatchedPrice(matchPriceName("Uncut Spirit Gem", lines), 1, "cd", poe2);
+    expect(range?.low).toEqual({ text: "0.40 chaos", tier: "chaos" });
+    expect(range?.high).toEqual({ text: "3.3 div", tier: "divine" });
+  });
+
+  it("sizes a badge from the row total and marks weekly change", () => {
+    expect(badgeFontPx(10, 0.4, 23.5)).toBe(13);
+    expect(badgeFontPx(15, 0.6, 23.5)).toBe(15);
+    expect(badgeFontPx(30, 1.2, 23.5)).toBe(17);
+    expect(badgeFontPx(4000, 150, 23.5)).toBe(20);
+    expect(badgeFontPx(8, 1, 8)).toBe(17);
+    expect(trendMark(46)).toBe("up");
+    expect(trendMark(-33)).toBe("down");
+    expect(trendMark(9)).toBe("flat");
+    expect(trendMark(-10)).toBe("flat");
+    expect(trendMark(null)).toBeNull();
   });
 
   it("migrates the old auto default once and keeps an explicit currency", () => {

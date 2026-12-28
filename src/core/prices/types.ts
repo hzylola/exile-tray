@@ -26,6 +26,8 @@ export interface PriceLine {
   primaryCurrency: string | null;
   iconUrl: string | null;
   listingCount: number | null;
+  /** Weekly change from poe.ninja, in percent. Missing on older saved snapshots. */
+  changePercent?: number | null;
 }
 
 export interface LeagueInfo {

@@ -57,5 +57,13 @@ describe("scan progress", () => {
     expect(css).toContain("#b04cff");
     expect(main).toContain("progress.badge.low");
     expect(overlay).toContain("low: badge.low");
+    expect(overlay).toContain("trend: badge.trend");
+    expect(overlay).toContain("sizePx: badge.sizePx");
+    expect(renderer).toContain("badge.trend");
+    expect(renderer).not.toContain("totalChange");
+    expect(renderer).not.toContain("+46");
+    const prices = readFileSync(join(__dirname, "../src/renderer/app.js"), "utf8");
+    expect(prices).toContain("ratesFromLines(lines)");
+    expect(prices).toContain("Chaos + Divine");
   });
 });

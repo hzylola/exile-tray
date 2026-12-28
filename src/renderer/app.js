@@ -112,7 +112,7 @@ function renderStatus() {
   });
 }
 
-function formatPrice(line, lines) {
+function formatPrice(line, rates) {
   const currency = state?.settings?.displayCurrency || "ecd";
   const divine = line.divineValue ?? (line.primaryCurrency === "divine" ? line.primaryValue : null);
   if (divine == null || !Number.isFinite(divine)) {
@@ -122,7 +122,7 @@ function formatPrice(line, lines) {
   return formatDisplay(
     { divine, exalted: line.exaltedValue, chaos: line.chaosValue },
     currency,
-    ratesFromLines(lines || []),
+    rates,
   );
 }
 
@@ -229,8 +229,11 @@ function updatePrices(root) {
     category.value = priceCategory;
   }
 
+  // Currency rates depend on the whole table. Computing them once keeps a
+  // PoE 1 switch from repeating that scan for every visible row.
+  const rates = ratesFromLines(lines);
   root.querySelector("#price-rows").innerHTML = rows.map((line) => {
-    const price = formatPrice(line, lines);
+    const price = formatPrice(line, rates);
     return `<tr>
             <td>${line.iconUrl ? `<img class="icon" alt="" src="${escapeAttr(line.iconUrl)}" />` : ""}</td>
             <td>${escapeHtml(line.name)}</td>
@@ -359,6 +362,7 @@ function renderOptions(force = false) {
       <label for="display-currency">Currency used to display prices</label>
       <select id="display-currency">
         <option value="ecd" ${draft.displayCurrency === "ecd" ? "selected" : ""}>Exalted + Chaos + Divine</option>
+        <option value="cd" ${draft.displayCurrency === "cd" ? "selected" : ""}>Chaos + Divine</option>
         <option value="auto" ${draft.displayCurrency === "auto" ? "selected" : ""}>Auto</option>
         <option value="divine" ${draft.displayCurrency === "divine" ? "selected" : ""}>Divine</option>
         <option value="exalted" ${draft.displayCurrency === "exalted" ? "selected" : ""}>Exalted</option>

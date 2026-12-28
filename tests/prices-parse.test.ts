@@ -3,6 +3,8 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { currentLeague, parseLeagues, parseOverview } from "../src/core/prices/parse.js";
+import { reparseSnapshotFromCache, snapshotNeedsChangeData } from "../src/core/prices/reparse.js";
+import { normalizeSnapshot } from "../src/core/prices/snapshot.js";
 
 const fixtures = join(dirname(fileURLToPath(import.meta.url)), "fixtures");
 
@@ -68,5 +70,39 @@ describe("price parsing", () => {
     expect(lines[0].name).toBe("Omen of Adrenaline");
     expect(lines[0].chaosValue).toBe(0.2222);
     expect(lines[0].iconUrl).toBe("https://web.poecdn.com/gen/image/omen.png");
+  });
+
+  it("reads weekly change from exchange and stash sparklines", () => {
+    const exchange = parseOverview(
+      "poe2",
+      { game: "poe2", kind: "exchange", type: "Currency", label: "Currency" },
+      { core: { primary: "chaos", rates: { divine: 0.04 } }, items: [{ id: "chaos", name: "Chaos Orb" }], lines: [{ id: "chaos", primaryValue: 1, sparkline: { totalChange: 12.5 } }] },
+      "https://poe.ninja",
+    );
+    expect(exchange[0].changePercent).toBe(12.5);
+    const stash = parseOverview(
+      "poe1",
+      { game: "poe1", kind: "stash-item", type: "UniqueWeapon", label: "Unique Weapons" },
+      { lines: [{ name: "Starforge", chaosValue: 100, divineValue: 1, sparkLine: { totalChange: -22 } }] },
+      "https://poe.ninja",
+    );
+    expect(stash[0].changePercent).toBe(-22);
+  });
+
+  it("loads an older snapshot and reparses weekly change from the cached response", () => {
+    const older = normalizeSnapshot({
+      poe1: { game: "poe1", league: { id: "Covens", name: "Covens" }, leagues: [], lines: [{ key: "old", name: "Chaos Orb" }], updatedAt: "2026-12-27T00:00:00.000Z", source: "https://poe.ninja", errors: [] },
+      poe2: { game: "poe2", league: null, leagues: [], lines: [], updatedAt: null, source: "https://poe.ninja", errors: [] },
+      fetchedAt: "2026-12-27T00:00:00.000Z",
+    }, "https://poe.ninja");
+    expect(older?.poe1.lines[0].name).toBe("Chaos Orb");
+    expect(snapshotNeedsChangeData(older)).toBe(true);
+    const url = "https://poe.ninja/poe1/api/economy/exchange/current/overview?league=Covens&type=Currency";
+    const reparsed = reparseSnapshotFromCache(older!, {
+      entries: {
+        [url]: { body: { core: { primary: "chaos", rates: { divine: 0.01 } }, items: [{ id: "chaos", name: "Chaos Orb" }], lines: [{ id: "chaos", primaryValue: 1, sparkline: { totalChange: -4 } }] } },
+      },
+    }, "https://poe.ninja");
+    expect(reparsed.poe1.lines[0].changePercent).toBe(-4);
   });
 });

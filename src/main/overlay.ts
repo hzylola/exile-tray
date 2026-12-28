@@ -61,7 +61,7 @@ export class PriceOverlay {
     capture: CaptureRect,
     imageWidth: number,
     imageHeight: number,
-    badges: Array<{ x: number; y: number; priceText: string; detail?: string | null; tier?: string | null; placeholder?: boolean; low?: { text: string; tier: string } | null; high?: { text: string; tier: string } | null }>,
+    badges: Array<{ x: number; y: number; priceText: string; detail?: string | null; tier?: string | null; placeholder?: boolean; low?: { text: string; tier: string } | null; high?: { text: string; tier: string } | null; trend?: string | null; sizePx?: number | null }>,
   ): void {
     const window = this.ensureWindow();
     this.placeOnCapture(window, capture);
@@ -96,6 +96,8 @@ export class PriceOverlay {
         tier: badge.tier,
         low: badge.low,
         high: badge.high,
+        trend: badge.trend,
+        sizePx: badge.sizePx,
       })),
       timeoutSeconds,
     );
@@ -107,7 +109,7 @@ export class PriceOverlay {
     imageHeight: number,
     found: boolean,
     status: string | null,
-    badges: Array<{ x: number; y: number; priceText: string; detail?: string | null; tier?: string | null; low?: { text: string; tier: string } | null; high?: { text: string; tier: string } | null }>,
+    badges: Array<{ x: number; y: number; priceText: string; detail?: string | null; tier?: string | null; low?: { text: string; tier: string } | null; high?: { text: string; tier: string } | null; trend?: string | null; sizePx?: number | null }>,
     timeoutSeconds: number,
   ): void {
     const window = this.ensureWindow();

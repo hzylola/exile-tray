@@ -75,6 +75,7 @@ function parseExchange(
       primaryCurrency: primary,
       iconUrl: absolutizeIcon(meta?.image ?? null, baseUrl),
       listingCount: null,
+      changePercent: sparkChange(line, "sparkline"),
     });
   }
   return result;
@@ -119,6 +120,7 @@ function parseStashItems(
       primaryCurrency: primary,
       iconUrl: absolutizeIcon(stringField(line, "icon"), baseUrl),
       listingCount: numberField(line, "listingCount"),
+      changePercent: sparkChange(line, "sparkLine"),
     });
   }
   return result;
@@ -161,6 +163,7 @@ function parseStashCurrency(
       primaryCurrency: "chaos",
       iconUrl: absolutizeIcon(details.get(name)?.icon ?? null, baseUrl),
       listingCount: null,
+      changePercent: sparkChange(line, "sparkline"),
     });
   }
   return result;
@@ -216,6 +219,11 @@ function emptyVariant(): PriceVariant {
     corrupted: null,
     mapTier: null,
   };
+}
+
+function sparkChange(line: Record<string, unknown>, field: "sparkline" | "sparkLine"): number | null {
+  const spark = asRecord(line[field]) ?? asRecord(line.sparkline) ?? asRecord(line.sparkLine);
+  return spark ? numberField(spark, "totalChange") : null;
 }
 
 function convertPrimary(

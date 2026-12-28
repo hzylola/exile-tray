@@ -23,10 +23,15 @@ window.exileOverlay.onUpdate((payload) => {
 });
 
 function renderBadge(badge) {
-  const node = document.createElement("div");
-  node.style.left = `${Math.max(0, badge.x * 100)}%`;
-  node.style.top = `${Math.max(0, badge.y * 100)}%`;
-  if (badge.low && badge.high && !badge.placeholder) {
+  const anchor = document.createElement("div");
+  anchor.className = "anchor";
+  anchor.style.left = `${Math.max(0, badge.x * 100)}%`;
+  anchor.style.top = `${Math.max(0, badge.y * 100)}%`;
+  const range = Boolean(badge.low && badge.high && !badge.placeholder);
+  const plain = badge.placeholder || badge.priceText === "?";
+  const sizePx = range || plain ? 13 : (badge.sizePx || 13);
+  if (range) {
+    const node = document.createElement("div");
     node.className = "gamble";
     node.appendChild(endBadge(badge.low));
     const dash = document.createElement("span");
@@ -34,18 +39,29 @@ function renderBadge(badge) {
     dash.textContent = "–";
     node.appendChild(dash);
     node.appendChild(endBadge(badge.high));
-    return node;
+    anchor.appendChild(node);
+    return anchor;
   }
+  const node = document.createElement("div");
   const tier = badge.tier && badge.tier !== "plain" ? ` tier-${badge.tier}` : "";
   const pending = badge.placeholder ? " placeholder" : "";
-  node.className = `badge${tier}${pending}${badge.priceText === "?" ? " unpriced" : ""}`;
+  const size = sizePx === 13 ? "" : ` size-${sizePx}`;
+  node.className = `badge${tier}${pending}${badge.priceText === "?" ? " unpriced" : ""}${size}`;
   node.textContent = badge.placeholder ? "…" : badge.priceText;
   if (badge.detail && !badge.placeholder) {
     const detail = document.createElement("small");
     detail.textContent = badge.detail;
     node.appendChild(detail);
   }
-  return node;
+  anchor.appendChild(node);
+  if (!plain && badge.trend) {
+    const mark = document.createElement("span");
+    mark.className = `t ${badge.trend}`;
+    mark.style.fontSize = `${sizePx}px`;
+    mark.textContent = badge.trend === "up" ? "▲" : badge.trend === "down" ? "▼" : "–";
+    anchor.appendChild(mark);
+  }
+  return anchor;
 }
 
 function endBadge(end) {

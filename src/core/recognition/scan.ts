@@ -1,4 +1,4 @@
-import { DisplayCurrency } from "../prices/displayCurrency.js";
+import { badgeFontPx, DisplayCurrency, trendMark, TrendMark } from "../prices/displayCurrency.js";
 import { PriceLine } from "../prices/types.js";
 import { cropRaster, decodeImage, prepareDarkOcrImage, prepareOcrImage, Raster, Rect } from "./image.js";
 import { formatMatchedPrice, matchPriceName, PriceEnd, ratesForLines } from "./matchPrice.js";
@@ -14,6 +14,8 @@ export interface ScanBadge {
   tier: "plain" | "exalted" | "chaos" | "divine";
   low: PriceEnd | null;
   high: PriceEnd | null;
+  trend: TrendMark | null;
+  sizePx: number;
   box: Rect;
   anchor: { x: number; y: number };
 }
@@ -221,16 +223,38 @@ function priceRewardRow(
     row.matchedName = match.line?.name ?? (match.kind === "range" ? rangeBaseName(match.lines) : null);
     row.priceText = formatted.text;
     row.detail = formatted.detail;
+    const single = match.kind !== "range" && formatted.low == null && formatted.high == null;
+    const total = single && match.line ? rowTotal(match.line, parsed.quantity) : null;
     return {
       row,
-      badge: makeBadge(row.matchedName ?? parsed.name, parsed.quantity, formatted.text, formatted.detail, formatted.tier, formatted.low, formatted.high, band, detection, image),
+      badge: makeBadge(
+        row.matchedName ?? parsed.name,
+        parsed.quantity,
+        formatted.text,
+        formatted.detail,
+        formatted.tier,
+        formatted.low,
+        formatted.high,
+        single ? trendMark(match.line?.changePercent) : null,
+        single && total ? badgeFontPx(total.chaos, total.divine, rates.chaosPerDivine) : 13,
+        band,
+        detection,
+        image,
+      ),
     };
   }
   row.unpricedReason = match.kind === "none" ? "no price match" : "no usable price";
   row.priceText = "?";
   return {
     row,
-    badge: makeBadge(parsed.name, parsed.quantity, "?", row.unpricedReason, "plain", null, null, band, detection, image),
+    badge: makeBadge(parsed.name, parsed.quantity, "?", row.unpricedReason, "plain", null, null, null, 13, band, detection, image),
+  };
+}
+
+function rowTotal(line: PriceLine, quantity: number): { chaos: number | null; divine: number | null } {
+  return {
+    chaos: line.chaosValue == null ? null : line.chaosValue * quantity,
+    divine: line.divineValue == null ? null : line.divineValue * quantity,
   };
 }
 
@@ -248,6 +272,8 @@ function makeBadge(
   tier: ScanBadge["tier"],
   low: PriceEnd | null,
   high: PriceEnd | null,
+  trend: TrendMark | null,
+  sizePx: number,
   band: { box: Rect; textBox: Rect },
   detection: PanelDetection,
   image: Raster,
@@ -260,6 +286,8 @@ function makeBadge(
     tier,
     low,
     high,
+    trend,
+    sizePx,
     box: band.box,
     anchor: {
       x: detection.panel.x + detection.panel.width + Math.round(image.height * 0.012),
