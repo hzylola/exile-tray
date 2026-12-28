@@ -4,7 +4,7 @@ import { cropRaster, decodeImage, prepareDarkOcrImage, prepareOcrImage, Raster, 
 import { formatMatchedPrice, matchPriceName, PriceEnd, ratesForLines } from "./matchPrice.js";
 import { createOcrPool, createTesseractEngine, OcrEngine } from "./ocr.js";
 import { detectRuneshapePanelDetailed, expectedPanelRect, findRewardBands, PanelDetection } from "./panel.js";
-import { headerLooksLikeRuneshape, parseRewardLine } from "./parseReward.js";
+import { headerLooksLikeRuneshape, parseRewardLine, rewardLabel } from "./parseReward.js";
 
 export interface ScanBadge {
   name: string;
@@ -16,8 +16,16 @@ export interface ScanBadge {
   high: PriceEnd | null;
   trend: TrendMark | null;
   sizePx: number;
+  label: "no-data" | "not-tradeable" | null;
   box: Rect;
   anchor: { x: number; y: number };
+}
+
+export const NO_DATA_LABEL = "No poe.ninja data";
+export const NOT_TRADEABLE_LABEL = "Not tradeable";
+
+export function isPricedBadge(badge: { priceText: string; label?: string | null }): boolean {
+  return !badge.label && badge.priceText !== "?" && badge.priceText !== NO_DATA_LABEL && badge.priceText !== NOT_TRADEABLE_LABEL;
 }
 
 export interface ScanRow {
@@ -163,11 +171,9 @@ export async function scanRuneshapeImage(bytes: Buffer, options: ScanOptions): P
   }));
   const rowOcrMs = Date.now() - rowStarted - matchMs;
   badges.sort((left, right) => left.anchor.y - right.anchor.y);
-  const priced = badges.filter((badge) => badge.priceText !== "?").length;
-
   return {
     found: true,
-    status: priced ? null : "No priced rewards on this panel",
+    status: badges.length ? null : "No priced rewards on this panel",
     headerText,
     headerVerified,
     panel: detection.panel,
@@ -216,7 +222,16 @@ function priceRewardRow(
     box: band.box,
     textBox: band.textBox,
   };
-  if (!parsed.tradeable) return { row, badge: null };
+  const knownLabel = rewardLabel(`${raw} ${parsed.cleaned}`) ?? (parsed.skipReason === "not-tradeable" || parsed.skipReason === "no-data" ? parsed.skipReason : null);
+  if (knownLabel || !parsed.tradeable) {
+    const label = knownLabel ?? "no-data";
+    row.unpricedReason = label === "not-tradeable" ? "not tradeable" : parsed.cleaned ? "no poe.ninja data" : "unreadable";
+    row.priceText = label === "not-tradeable" ? NOT_TRADEABLE_LABEL : NO_DATA_LABEL;
+    return {
+      row,
+      badge: makeBadge(parsed.name || parsed.cleaned, parsed.quantity, row.priceText, null, "plain", null, null, null, 12, label, band, detection, image),
+    };
+  }
   const match = matchPriceName(parsed.name, prices);
   const formatted = formatMatchedPrice(match, parsed.quantity, currency, rates);
   if (formatted && match.kind !== "none") {
@@ -237,6 +252,7 @@ function priceRewardRow(
         formatted.high,
         single ? trendMark(match.line?.changePercent) : null,
         single && total ? badgeFontPx(total.chaos, total.divine, rates.chaosPerDivine) : 13,
+        null,
         band,
         detection,
         image,
@@ -244,10 +260,10 @@ function priceRewardRow(
     };
   }
   row.unpricedReason = match.kind === "none" ? "no price match" : "no usable price";
-  row.priceText = "?";
+  row.priceText = NO_DATA_LABEL;
   return {
     row,
-    badge: makeBadge(parsed.name, parsed.quantity, "?", row.unpricedReason, "plain", null, null, null, 13, band, detection, image),
+    badge: makeBadge(parsed.name, parsed.quantity, NO_DATA_LABEL, null, "plain", null, null, null, 12, "no-data", band, detection, image),
   };
 }
 
@@ -274,6 +290,7 @@ function makeBadge(
   high: PriceEnd | null,
   trend: TrendMark | null,
   sizePx: number,
+  label: ScanBadge["label"],
   band: { box: Rect; textBox: Rect },
   detection: PanelDetection,
   image: Raster,
@@ -288,6 +305,7 @@ function makeBadge(
     high,
     trend,
     sizePx,
+    label,
     box: band.box,
     anchor: {
       x: detection.panel.x + detection.panel.width + Math.round(image.height * 0.012),
@@ -351,7 +369,7 @@ function cropMedian(crop: Raster): number {
 function rewardTextIsUseful(raw: string, prices: PriceLine[]): boolean {
   const parsed = parseRewardLine(raw);
   if (!parsed.cleaned) return false;
-  if (!parsed.tradeable) return parsed.skipReason === "non-tradeable";
+  if (!parsed.tradeable) return parsed.skipReason === "not-tradeable" || parsed.skipReason === "no-data" || parsed.skipReason === "non-tradeable";
   return matchPriceName(parsed.name, prices).kind !== "none";
 }
 

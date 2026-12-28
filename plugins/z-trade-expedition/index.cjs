@@ -28,7 +28,7 @@ async function runExpedition(host) {
   const scan = await host.scan.run(capture.path, prices, settings.displayCurrency || "ecd");
   host.overlay.showScan(capture, scan);
   if (scan && scan.found) {
-    const count = Array.isArray(scan.badges) ? scan.badges.length : 0;
+    const count = Array.isArray(scan.badges) ? scan.badges.filter((badge) => badge && !badge.label && badge.priceText !== "?").length : 0;
     host.notice(`Read ${count} priced rewards from the Runeshape panel.`);
   } else {
     host.notice((scan && scan.status) || "Runeshape panel not found");

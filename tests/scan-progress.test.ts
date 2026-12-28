@@ -9,6 +9,7 @@ import { Raster } from "../src/core/recognition/image.js";
 const fixtureDir = join(__dirname, "fixtures/runeshape");
 const prices = (JSON.parse(readFileSync(join(fixtureDir, "poe2-prices.json"), "utf8")) as { lines: PriceLine[] }).lines;
 const screenshot = [join(fixtureDir, "combinations-3.jpg"), "/tmp/office-shots/combinations-3.jpg"].find((path) => existsSync(path));
+const skillPanel = ["/tmp/office-skills/office-skills.jpg", "/tmp/office-shots/combinations-2.jpg"].find((path) => existsSync(path));
 
 describe("scan progress", () => {
   it.skipIf(!screenshot)("reports detected rows before each finished reward", async () => {
@@ -34,6 +35,23 @@ describe("scan progress", () => {
     expect(finished.length).toBe(scan.rows.length);
     expect(finished.some((event) => event.type === "row" && event.badge)).toBe(true);
   });
+
+  it.skipIf(!skillPanel)("replaces a skill-row placeholder with its label", async () => {
+    const events: ScanProgress[] = [];
+    const scan = await scanRuneshapeImage(readFileSync(skillPanel!), {
+      prices,
+      onProgress: (progress) => events.push(progress),
+    });
+    expect(scan.found).toBe(true);
+    expect(scan.status).toBeNull();
+    expect(scan.badges.length).toBe(scan.rows.length);
+    expect(scan.badges.every((badge) => badge.label === "no-data" || badge.label === "not-tradeable")).toBe(true);
+    expect(scan.badges.some((badge) => badge.priceText === "Not tradeable" && badge.sizePx === 12 && badge.trend == null)).toBe(true);
+    const finished = events.filter((event) => event.type === "row");
+    expect(finished.length).toBe(scan.rows.length);
+    expect(finished.every((event) => event.type === "row" && event.badge && event.row.raw)).toBe(true);
+    expect(scan.rows.every((row) => row.unpricedReason)).toBe(true);
+  }, 30000);
 
   it("keeps the overlay out of the capture path", () => {
     const overlay = readFileSync(join(__dirname, "../src/main/overlay.ts"), "utf8");
@@ -65,5 +83,14 @@ describe("scan progress", () => {
     const prices = readFileSync(join(__dirname, "../src/renderer/app.js"), "utf8");
     expect(prices).toContain("ratesFromLines(lines)");
     expect(prices).toContain("Chaos + Divine");
+    expect(renderer).toContain("No poe.ninja data");
+    expect(renderer).toContain("Not tradeable");
+    expect(css).toContain("label-not-tradeable");
+    expect(css).toContain("font-size: 12px");
+    const scanSource = readFileSync(join(__dirname, "../src/core/recognition/scan.ts"), "utf8");
+    expect(scanSource).toContain("No poe.ninja data");
+    expect(scanSource).not.toContain('priceText = "?"');
+    const plugin = readFileSync(join(__dirname, "../plugins/z-trade-expedition/index.cjs"), "utf8");
+    expect(plugin).toContain("!badge.label");
   });
 });

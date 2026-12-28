@@ -26,6 +26,8 @@ Version 0.4.1 finds the official checkers from the Windows uninstall registry, S
 
 Version 0.4.2 finds the Runeshape panel from contrast inside the capture, so a darker 1920x1080 client area and a panel with only a few reward rows still read. Each scan writes its size, failure stage, and OCR rows to `exile-tray.log`. If the panel is not found, the capture is kept as `last-failed-scan.png` in the user data folder and is not uploaded. Options keeps unsaved edits until Save, and the scan hotkey is recorded from the physical key.
 
+Version 0.4.6 labels every Runeshape row that has no price. Skill, support, and generic unique rows, and any row with no poe.ninja match, show "No poe.ninja data". Verisium Pile shows "Not tradeable". These labels stay 12px, with no trend mark. A panel that has only those rows shows the labels and does not show "No priced rewards on this panel". Priced-reward counts still count only actual prices. Unmatched rows are still written to exile-tray.log with the raw OCR text and the reason.
+
 Version 0.4.5 keeps Runeshape recognition unchanged. Switching the Prices view between Path of Exile and Path of Exile 2 no longer recomputes currency rates once per visible row. A single-price badge shows a weekly trend mark from the poe.ninja response already downloaded. Chaos + Divine is a display currency option. Badge size follows the row total.
 
 Version 0.4.4 draws a price range as two badges inside one purple frame. Each end uses its own currency style in Exalted + Chaos + Divine mode. A single-currency mode keeps both ends in that currency. The overlay badge no longer shows a "level not shown" line.

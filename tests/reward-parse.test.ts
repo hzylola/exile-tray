@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { formatMatchedPrice, matchPriceName } from "../src/core/recognition/matchPrice.js";
-import { parseRewardLine } from "../src/core/recognition/parseReward.js";
+import { parseRewardLine, rewardLabel } from "../src/core/recognition/parseReward.js";
 import { scanUsesNetwork } from "../src/core/recognition/scan.js";
 import { PriceLine } from "../src/core/prices/types.js";
 import { sanitizeSettings } from "../src/core/settings.js";
@@ -23,13 +23,25 @@ describe("reward line parsing", () => {
     expect(parseRewardLine("i, Uncut Skill Gem")).toMatchObject({ quantity: 1, name: "Uncut Skill Gem" });
   });
 
-  it("skips non-tradeable Runeshape lines", () => {
+  it("labels skill, support, unique, and Verisium rows without pricing them", () => {
+    expect(rewardLabel("Skill Level 20: Conductive Runes")).toBe("no-data");
+    expect(rewardLabel("Support: Concussive Runes")).toBe("no-data");
+    expect(rewardLabel("Skill: Repulsion")).toBe("no-data");
+    expect(rewardLabel("Unique Jewellery")).toBe("no-data");
+    expect(rewardLabel("Unique Belt")).toBe("no-data");
+    expect(rewardLabel("Unique Ring")).toBe("no-data");
+    expect(rewardLabel("Rare Unique Item")).toBe("no-data");
+    expect(rewardLabel("Very Rare Unique item")).toBe("no-data");
+    expect(rewardLabel("Verisium Pile")).toBe("not-tradeable");
+    expect(rewardLabel("Saqawal's Rune of Memory")).toBeNull();
+    expect(rewardLabel("Headhunter")).toBeNull();
     for (const line of [
       "Skill Level 20: Conductive Runes",
       "Support: Concussive Runes",
       "Skill: Repulsion",
       "Verisium Pile",
       "Unique Jewellery",
+      "Unique Belt",
     ]) {
       expect(parseRewardLine(line).tradeable).toBe(false);
     }

@@ -59,6 +59,7 @@ export interface OverlayBadge {
   high?: { text: string; tier: string } | null;
   trend?: "up" | "down" | "flat" | null;
   sizePx?: number | null;
+  label?: "no-data" | "not-tradeable" | null;
 }
 
 export interface PluginHost {

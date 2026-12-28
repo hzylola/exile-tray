@@ -237,13 +237,13 @@ export function findRewardBands(image: Raster, panel: Rect): RewardBand[] {
   }
 
   const expected = Math.max(10, image.height * 0.036);
-  const kept = merged.filter((band) => {
+  const kept = mergeIconRows(image, panel, merged.filter((band) => {
     const h = band.y1 - band.y0 + 1;
     const clipped = band.y1 >= panel.y + panel.height - Math.round(image.height * 0.012);
     if (h < expected * 0.62) return false;
     if (clipped && h < expected * 0.85) return false;
     return true;
-  });
+  }));
 
   const singles = kept
     .map((band) => band.y1 - band.y0 + 1)
@@ -273,6 +273,37 @@ export function findRewardBands(image: Raster, panel: Rect): RewardBand[] {
       twoLine,
     };
   });
+}
+
+/** A wrapped reward puts rune icons on the first line and the name on the second. */
+function mergeIconRows(image: Raster, panel: Rect, bands: Array<{ y0: number; y1: number }>): Array<{ y0: number; y1: number }> {
+  const merged: Array<{ y0: number; y1: number }> = [];
+  const maxGap = Math.max(4, Math.round(image.height * 0.014));
+  for (let index = 0; index < bands.length; index++) {
+    const band = bands[index];
+    const next = bands[index + 1];
+    if (next && next.y0 - band.y1 <= maxGap && rightTextFraction(image, panel, band) < 0.008 && rightTextFraction(image, panel, next) >= 0.012) {
+      merged.push({ y0: band.y0, y1: next.y1 });
+      index += 1;
+      continue;
+    }
+    merged.push({ ...band });
+  }
+  return merged;
+}
+
+function rightTextFraction(image: Raster, panel: Rect, band: { y0: number; y1: number }): number {
+  const x0 = panel.x + Math.round(panel.width * 0.42);
+  const x1 = Math.min(image.width - 1, panel.x + Math.round(panel.width * 0.92));
+  let dark = 0;
+  let total = 0;
+  for (let y = band.y0; y <= band.y1; y++) {
+    for (let x = x0; x <= x1; x += 2) {
+      total += 1;
+      if (luminance(image, x, y) < 90) dark += 1;
+    }
+  }
+  return total ? dark / total : 0;
 }
 
 function columnMedians(image: Raster, x0: number, x1: number, y0: number, y1: number): number[] {

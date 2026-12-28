@@ -67,8 +67,11 @@ describe("Runeshape OCR and local prices", () => {
       expect(scan.found).toBe(true);
       expect(scan.rows.length).toBe(shot.rows);
       if (shot.file === "combinations-2.jpg") {
-        expect(scan.badges).toEqual([]);
-        expect(scan.rows.every((row) => !row.priceText)).toBe(true);
+        expect(scan.status).toBeNull();
+        expect(scan.badges.length).toBe(scan.rows.length);
+        expect(scan.badges.every((badge) => badge.priceText === "No poe.ninja data" || badge.priceText === "Not tradeable")).toBe(true);
+        expect(scan.badges.some((badge) => badge.priceText === "Not tradeable")).toBe(true);
+        expect(scan.rows.every((row) => row.unpricedReason)).toBe(true);
         const joined = scan.rows.map((row) => normalizeName(`${row.raw} ${row.cleaned}`)).join(" | ");
         expect(joined).toMatch(/skill level 20/);
         expect(joined).toMatch(/verisium pi/);

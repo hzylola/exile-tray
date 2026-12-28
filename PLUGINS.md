@@ -1,6 +1,6 @@
 # Exile Tray plugins
 
-This guide is for a person or an AI coding assistant adding a plugin to Exile Tray 0.4.5.
+This guide is for a person or an AI coding assistant adding a plugin to Exile Tray 0.4.6.
 
 Exile Tray is a small host. Features live in plugins. A plugin can be added, enabled, disabled, or removed without changing the other plugins.
 

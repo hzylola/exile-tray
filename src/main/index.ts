@@ -68,7 +68,7 @@ const CAPTURE_SETTLE_MS = 80;
 let scanEpoch = 0;
 let activeCapture: { x: number; y: number; width: number; height: number; path?: string; title?: string } | null = null;
 let progressImage = { width: 1, height: 1 };
-let progressSlots: Array<{ x: number; y: number; priceText: string; detail?: string | null; tier?: string | null; placeholder?: boolean; low?: { text: string; tier: string } | null; high?: { text: string; tier: string } | null; trend?: string | null; sizePx?: number | null } | null> = [];
+let progressSlots: Array<{ x: number; y: number; priceText: string; detail?: string | null; tier?: string | null; placeholder?: boolean; low?: { text: string; tier: string } | null; high?: { text: string; tier: string } | null; trend?: string | null; sizePx?: number | null; label?: string | null } | null> = [];
 let escapeTimer: NodeJS.Timeout | null = null;
 let windowsHost: WindowsHost | null = null;
 let clickDismiss: ClickDismissState = { ignoreHeld: false };
@@ -625,6 +625,7 @@ function applyScanProgress(progress: ScanProgress): void {
         high: progress.badge.high,
         trend: progress.badge.trend,
         sizePx: progress.badge.sizePx,
+        label: progress.badge.label,
       }
       : null;
     progressSlots[progress.index] = anchor;
@@ -673,7 +674,7 @@ async function runRewardScan(): Promise<void> {
     if (scanLive) overlay?.show(capture, scan, settings.overlayTimeoutSeconds);
     startEscapePoll();
     lastNotice = scan.found
-      ? `Read ${scan.badges.length} priced rewards from the Runeshape panel.`
+      ? `Read ${scan.badges.filter((badge) => !badge.label && badge.priceText !== "?").length} priced rewards from the Runeshape panel.`
       : scan.status ?? "Runeshape panel not found";
     broadcast();
   } catch (error) {

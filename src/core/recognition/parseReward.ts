@@ -7,13 +7,19 @@ export interface ParsedReward {
   skipReason: string | null;
 }
 
-const NON_TRADEABLE = [
+const NOT_TRADEABLE = [
+  /^verisium\s*pile\b/i,
+];
+
+const NO_MARKET_DATA = [
   /^skill\s*level\s*\d+/i,
   /^support\s*:/i,
   /^skill\s*:/i,
-  /^verisium\s*pile\b/i,
   /^unique\s+jewel+ery$/i,
   /^unique\s+jewelry$/i,
+  /^unique\s+(amulet|armou?r|body\s+armou?r|belt|boots|bow|crossbow|focus|gloves|helmet|one\s+hand\s+mace|quarterstaff|quiver|ring|sceptre|scepter|shield|spear|staff|talisman|two\s+hand\s+mace|wand)$/i,
+  /^rare\s+unique\s+item$/i,
+  /^very\s+rare\s+unique\s+item$/i,
 ];
 
 export function cleanOcrText(raw: string): string {
@@ -38,8 +44,9 @@ export function parseRewardLine(raw: string): ParsedReward {
     return { raw, cleaned, quantity: 1, name: "", tradeable: false, skipReason: "empty" };
   }
 
-  if (isNonTradeable(haystack)) {
-    return { raw, cleaned, quantity: 1, name: cleaned, tradeable: false, skipReason: "non-tradeable" };
+  const label = rewardLabel(haystack);
+  if (label) {
+    return { raw, cleaned, quantity: 1, name: cleaned, tradeable: false, skipReason: label };
   }
 
   const quantityMatch = matchQuantity(cleaned) ?? matchQuantity(raw);
@@ -86,14 +93,19 @@ function keepLevel(name: string): string {
   return base ? `${base} (Level ${Number(level[2])})` : "";
 }
 
-function isNonTradeable(text: string): boolean {
-  if (NON_TRADEABLE.some((pattern) => pattern.test(text))) return true;
-  return /(skill|skil|ski)\s*(level|lever|leve|vevet)\s*\d+/i.test(text)
-    || /\bsupport\s*:/i.test(text)
-    || /\bskill\s*:/i.test(text)
-    || /verisium\s*pi/i.test(text)
-    || /\bunique\s+jewel+ery\b/i.test(text)
-    || /\bunique\s+jewelry\b/i.test(text);
+/** Verisium Pile is shown as not tradeable. Skill, support, and generic unique rows have no poe.ninja price. */
+export function rewardLabel(text: string): "not-tradeable" | "no-data" | null {
+  const normalized = text.replace(/[|]/g, " ").replace(/\s+/g, " ").trim();
+  if (NOT_TRADEABLE.some((pattern) => pattern.test(normalized)) || /verisium\s*pi/i.test(normalized)) return "not-tradeable";
+  if (NO_MARKET_DATA.some((pattern) => pattern.test(normalized))) return "no-data";
+  if (/(skill|skil|ski)\s*(level|lever|leve|vevet)\s*\d+/i.test(normalized)) return "no-data";
+  if (/\bsupport\s*:/i.test(normalized) || /\bskill\s*:/i.test(normalized)) return "no-data";
+  if (/\bunique\s+jewel+ery\b/i.test(normalized) || /\bunique\s+jewelry\b/i.test(normalized)) return "no-data";
+  if (/\b(?:rare|very\s+rare)\s+unique\s+item\b/i.test(normalized)) return "no-data";
+  if (/\bunique\s+(amulet|armou?r|body\s+armou?r|belt|boots|bow|crossbow|focus|gloves|helmet|one\s+hand\s+mace|quarterstaff|quiver|ring|sceptre|scepter|shield|spear|staff|talisman|two\s+hand\s+mace|wand)\b/i.test(normalized)) {
+    return "no-data";
+  }
+  return null;
 }
 
 export function normalizeName(name: string): string {

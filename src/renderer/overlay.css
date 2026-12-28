@@ -88,12 +88,22 @@ html, body {
   border: 1px solid #c41e1e;
 }
 .badge.tier-divine small { color: #c41e1e; }
-.badge.unpriced {
-  background: rgba(18, 14, 10, 0.72);
-  color: #d7c4a4;
-  border-color: #8a7354;
-  min-width: 1.4em;
-  text-align: center;
+.badge.label {
+  background: rgba(18, 14, 10, 0.8);
+  border-radius: 6px;
+  padding: 2px 7px;
+  font-size: 12px;
+  line-height: 1.25;
+  box-shadow: none;
+}
+.badge.label-no-data {
+  color: #b8ad9c;
+  border-color: #6f6455;
+}
+.badge.label-not-tradeable {
+  color: #9aa3ad;
+  border-color: #5c6670;
+  border-style: dashed;
 }
 .badge.placeholder {
   background: rgba(18, 14, 10, 0.72);
