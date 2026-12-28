@@ -222,21 +222,13 @@ export function formatMatchedPrice(
   if (!unit) return { text: "?", detail: null, tier: "plain", low: null, high: null };
   const total = scale(unit, quantity);
   const formatted = formatDisplay(total, currency, resolvedRates);
-  const unitText = formatDisplay(unit, currency === "ecd" ? unitCurrency(formatted.tier) : currency, resolvedRates);
   return {
     text: formatted.text,
-    detail: quantity > 1 ? `${quantity}× ${unitText.text}` : null,
+    detail: null,
     tier: formatted.tier,
     low: null,
     high: null,
   };
-}
-
-function unitCurrency(tier: PriceTier): DisplayCurrency {
-  if (tier === "chaos") return "chaos";
-  if (tier === "divine") return "divine";
-  if (tier === "exalted") return "exalted";
-  return "ecd";
 }
 
 function unitValues(line: PriceLine): UnitValues | null {

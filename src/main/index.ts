@@ -696,7 +696,7 @@ function applyScanProgress(progress: ScanProgress, session: number): void {
         x: progress.badge.anchor.x / progressImage.width,
         y: progress.badge.anchor.y / progressImage.height,
         priceText: progress.badge.priceText,
-        detail: progress.badge.detail,
+        detail: null,
         tier: progress.badge.tier,
         low: progress.badge.low,
         high: progress.badge.high,

@@ -26,9 +26,9 @@ describe("installed plugin scan library", () => {
   it("does not use an older plugin scan library that does not know Chaos + Divine", () => {
     const oldSource = 'if (currency === "ecd") return formatTiered(value, rates);';
     const currentSource = 'if (currency === "cd") return formatChaosDivine(value);';
-    expect(shouldUsePluginScan("0.4.4", "0.4.8", oldSource)).toBe(false);
-    expect(shouldUsePluginScan("0.4.7", "0.4.8", currentSource)).toBe(false);
-    expect(shouldUsePluginScan("0.4.8", "0.4.8", currentSource)).toBe(true);
+    expect(shouldUsePluginScan("0.4.4", "0.4.9", oldSource)).toBe(false);
+    expect(shouldUsePluginScan("0.4.8", "0.4.9", currentSource)).toBe(false);
+    expect(shouldUsePluginScan("0.4.9", "0.4.9", currentSource)).toBe(true);
     expect(sanitizeSettings({ displayCurrency: "cd" }).displayCurrency).toBe("cd");
   });
 });

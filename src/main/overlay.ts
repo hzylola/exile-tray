@@ -101,7 +101,7 @@ export class PriceOverlay {
       imageHeight,
       found: true,
       status: null,
-      badges,
+      badges: badges.map((badge) => ({ ...badge, detail: null })),
     }, "progress");
   }
 
@@ -120,7 +120,7 @@ export class PriceOverlay {
         x: badge.anchor.x / scan.imageWidth,
         y: badge.anchor.y / scan.imageHeight,
         priceText: badge.priceText,
-        detail: badge.detail,
+        detail: null,
         tier: badge.tier,
         low: badge.low,
         high: badge.high,
@@ -149,7 +149,7 @@ export class PriceOverlay {
       imageHeight,
       found,
       status,
-      badges,
+      badges: badges.map((badge) => ({ ...badge, detail: null })),
     }, "badges");
     if (this.hideTimer) clearTimeout(this.hideTimer);
     this.hideTimer = setTimeout(() => this.hide(), Math.max(3, timeoutSeconds) * 1000);

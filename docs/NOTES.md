@@ -26,6 +26,8 @@ Version 0.4.1 finds the official checkers from the Windows uninstall registry, S
 
 Version 0.4.2 finds the Runeshape panel from contrast inside the capture, so a darker 1920x1080 client area and a panel with only a few reward rows still read. Each scan writes its size, failure stage, and OCR rows to `exile-tray.log`. If the panel is not found, the capture is kept as `last-failed-scan.png` in the user data folder and is not uploaded. Options keeps unsaved edits until Save, and the scan hotkey is recorded from the physical key.
 
+Version 0.4.9 shows only the row total on each reward overlay badge. A quantity above 1 no longer adds a per-unit breakdown under the total. An older installed Expedition scan library cannot put that breakdown back on the overlay.
+
 Version 0.4.8 keeps the transparent reward overlay window shown and clears its content instead of hiding the native window, so Windows cannot flash the previous scan. A capture waits until that cleared frame has painted. Status and the tray tooltip show the installed version. Overlay show and hide events are written to exile-tray.log with the scan session id.
 
 Version 0.4.7 adds Restart and Quit to each checker's Exile Tray submenu. Restart backs up a valid config.json, asks the checker to quit, stops only that checker if it stays open, restores the backup if config.json is missing or invalid, and starts the checker again. Quit uses the same stop. Exile Tray does not start a checker the user quit until the game is next started or Restart is chosen. Each step is written to exile-tray.log.

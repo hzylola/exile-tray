@@ -14,7 +14,7 @@ export const BUILTIN_MANIFESTS: PluginManifest[] = [
   {
     id: "awakened-poe-trade",
     name: "Awakened PoE Trade",
-    version: "0.4.8",
+    version: "0.4.9",
     description: "Starts and manages the official Awakened PoE Trade install for Path of Exile. The official app is not modified.",
     apiVersion: 1,
     builtin: true,
@@ -22,7 +22,7 @@ export const BUILTIN_MANIFESTS: PluginManifest[] = [
   {
     id: "exiled-exchange-2",
     name: "Exiled Exchange 2",
-    version: "0.4.8",
+    version: "0.4.9",
     description: "Starts and manages the official Exiled Exchange 2 install for Path of Exile 2. The official app is not modified.",
     apiVersion: 1,
     builtin: true,
@@ -33,7 +33,7 @@ export const CATALOG_MANIFESTS: PluginManifest[] = [
   {
     id: "z-trade-expedition",
     name: "Z Trade: Expedition",
-    version: "0.4.8",
+    version: "0.4.9",
     description: "Reads the Runeshape Combinations panel after one hotkey press and shows cached prices.",
     apiVersion: 1,
     entry: "index.cjs",
@@ -41,7 +41,7 @@ export const CATALOG_MANIFESTS: PluginManifest[] = [
   {
     id: "z-trade-altars",
     name: "Z Trade: Altars",
-    version: "0.4.8",
+    version: "0.4.9",
     description: "Ritual altar prices. This slot is present, but altar recognition is not implemented yet.",
     apiVersion: 1,
     entry: "index.cjs",

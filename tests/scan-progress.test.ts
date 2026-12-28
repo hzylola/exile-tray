@@ -78,7 +78,10 @@ describe("scan progress", () => {
     expect(overlay).toContain("trend: badge.trend");
     expect(overlay).toContain("sizePx: badge.sizePx");
     expect(renderer).toContain("badge.trend");
+    expect(renderer).not.toContain("badge.detail");
     expect(renderer).not.toContain("totalChange");
+    expect(worker).toContain("withoutQuantityBreakdown");
+    expect(worker).toContain("detail: null");
     expect(renderer).not.toContain("+46");
     const prices = readFileSync(join(__dirname, "../src/renderer/app.js"), "utf8");
     expect(prices).toContain("ratesFromLines(lines)");

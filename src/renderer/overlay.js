@@ -61,11 +61,6 @@ function renderBadge(badge) {
   const size = sizePx === 13 ? "" : ` size-${sizePx}`;
   node.className = `badge${tier}${pending}${size}`;
   node.textContent = badge.placeholder ? "…" : badge.priceText;
-  if (badge.detail && !badge.placeholder) {
-    const detail = document.createElement("small");
-    detail.textContent = badge.detail;
-    node.appendChild(detail);
-  }
   anchor.appendChild(node);
   if (!plain && badge.trend) {
     const mark = document.createElement("span");

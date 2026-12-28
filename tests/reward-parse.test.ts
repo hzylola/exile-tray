@@ -69,13 +69,19 @@ describe("reward line parsing", () => {
     expect(matchPriceName("Uncut Support Gem (Level 2)", supportLines).line?.name).toBe("Uncut Support Gem (Level 2)");
   });
 
-  it("multiplies the unit price by quantity", () => {
+  it("multiplies the unit price by quantity and shows only the row total", () => {
     const match = matchPriceName("Greater Exalted Orb", fixture.lines);
     const one = formatMatchedPrice(match, 1);
     const three = formatMatchedPrice(match, 3);
     expect(one?.text).toBeTruthy();
-    expect(three?.detail).toMatch(/^3× /);
+    expect(three?.detail).toBeNull();
     expect(three?.text).not.toBe(one?.text);
+    for (const currency of ["ecd", "cd", "auto", "divine", "exalted", "chaos"] as const) {
+      const formatted = formatMatchedPrice(match, 2, currency);
+      expect(formatted?.detail).toBeNull();
+      expect(formatted?.text).toBeTruthy();
+      expect(formatted?.text).not.toMatch(/×/);
+    }
   });
 
   it("keeps the scan function local and the overlay timeout configurable", () => {

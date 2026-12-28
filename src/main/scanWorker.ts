@@ -40,7 +40,7 @@ process.on("message", async (message: ScanMessage) => {
     process.env.EXILE_TESSERACT = location.command;
     if (location.tessdataDir) process.env.EXILE_TESSDATA = location.tessdataDir;
     const bytes = await readFile(message.imagePath);
-    const scan = await scanWithPluginOrHost(bytes, message);
+    const scan = withoutQuantityBreakdown(await scanWithPluginOrHost(bytes, message));
     send({ type: "scan-result", requestId: message.requestId, scan });
   } catch (error) {
     send({ type: "scan-error", requestId: message.requestId, message: error instanceof Error ? error.message : String(error) });
@@ -52,7 +52,7 @@ async function scanWithPluginOrHost(bytes: Buffer, message: ScanMessage) {
     prices: message.prices ?? [],
     displayCurrency: sanitizeDisplayCurrency(message.displayCurrency ?? "ecd"),
     ocr,
-    onProgress: (progress: ScanProgress) => send({ type: "scan-progress", requestId: message.requestId, progress }),
+    onProgress: (progress: ScanProgress) => send({ type: "scan-progress", requestId: message.requestId, progress: withoutProgressBreakdown(progress) }),
   };
   if (message.pluginRoot) {
     const require = createRequire(join(message.pluginRoot, "index.cjs"));
@@ -99,6 +99,20 @@ function readPluginVersion(pluginRoot: string): string {
   } catch {
     return "";
   }
+}
+
+/** Older plugin scan libraries still attach a per-unit breakdown such as "2× 0.06 chaos". */
+function withoutQuantityBreakdown<T extends { badges?: Array<{ detail?: string | null }>; rows?: Array<{ detail?: string | null }> }>(scan: T): T {
+  return {
+    ...scan,
+    badges: (scan.badges ?? []).map((badge) => ({ ...badge, detail: null })),
+    rows: (scan.rows ?? []).map((row) => ({ ...row, detail: null })),
+  };
+}
+
+function withoutProgressBreakdown(progress: ScanProgress): ScanProgress {
+  if (progress.type !== "row" || !progress.badge) return progress;
+  return { ...progress, badge: { ...progress.badge, detail: null } };
 }
 
 send({ type: "hello" });
