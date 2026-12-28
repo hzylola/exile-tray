@@ -73,11 +73,13 @@ function renderStatus() {
     downloads: state.downloads,
     notice: state.notice,
     platform: state.platform,
+    version: state.version,
   });
   if (statusKey === statusRenderKey && root.childElementCount) return;
   statusRenderKey = statusKey;
   const presence = state.decision.presence;
   const lines = [];
+  lines.push(`<div class="card"><strong>Exile Tray ${escapeHtml(state.version || "")}</strong><p class="muted">Installed version</p></div>`);
   lines.push(`<div class="card"><strong>Games</strong><p>Path of Exile: ${presence.poe1 ? "running" : "not running"}</p><p>Path of Exile 2: ${presence.poe2 ? "running" : "not running"}</p>`);
   if (presence.clientProcessWithoutWindow) {
     lines.push(`<p class="muted">A Path of Exile program is open, but its window is not ready yet. The two games use the same program names, so this app waits for the window title.</p>`);

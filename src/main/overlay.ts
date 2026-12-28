@@ -2,6 +2,7 @@ import { BrowserWindow, ipcMain, screen } from "electron";
 import { join } from "node:path";
 import { OverlayPaintGate } from "../core/overlayPaint.js";
 import { ScanResult } from "../core/recognition/scan.js";
+import { logEvent } from "./appLog.js";
 
 export interface CaptureRect {
   x: number;
@@ -29,12 +30,18 @@ export class PriceOverlay {
   private hideTimer: NodeJS.Timeout | null = null;
   private hiddenHandler: (() => void) | null = null;
   private suppressHidden = false;
-  private awaitingShow = false;
+  private shown = false;
+  private sessionSource: () => number | null = () => null;
   private readonly paint = new OverlayPaintGate();
   private listening = false;
 
+  setSessionSource(source: () => number | null): void {
+    this.sessionSource = source;
+  }
+
+  /** Logical overlay content. The native window stays shown while empty. */
   visible(): boolean {
-    return this.awaitingShow || this.windowVisible();
+    return this.shown;
   }
 
   hide(): void {
@@ -42,42 +49,38 @@ export class PriceOverlay {
       clearTimeout(this.hideTimer);
       this.hideTimer = null;
     }
-    const wasVisible = this.visible();
-    this.awaitingShow = false;
+    const wasVisible = this.shown;
+    this.shown = false;
     this.paint.cancel();
-    if (this.window && !this.window.isDestroyed()) {
-      this.window.webContents.send("overlay:update", {
-        clear: true,
-        scanning: false,
-        found: false,
-        status: null,
-        badges: [],
-      });
-      this.window.hide();
-    }
+    this.clearContent();
+    this.log("hide");
     if (wasVisible && !this.suppressHidden) this.hiddenHandler?.();
   }
 
-  hideForCapture(): void {
+  async hideForCapture(): Promise<void> {
     this.suppressHidden = true;
+    const hadContent = this.shown;
     this.hide();
     this.suppressHidden = false;
+    if (!hadContent) return;
+    await this.waitForClearPaint();
   }
 
   prepare(): void {
-    this.ensureWindow();
+    const window = this.ensureWindow();
+    this.keepNativeShown(window);
   }
 
   showScanning(capture?: CaptureRect | null): void {
     const window = this.ensureWindow();
     if (capture) this.placeOnCapture(window, capture);
     else this.placeOnCursorDisplay(window);
-    void this.present(window, {
+    this.present(window, {
       scanning: true,
       found: true,
       status: null,
       badges: [],
-    });
+    }, "scanning");
     if (this.hideTimer) {
       clearTimeout(this.hideTimer);
       this.hideTimer = null;
@@ -92,14 +95,14 @@ export class PriceOverlay {
   ): void {
     const window = this.ensureWindow();
     this.placeOnCapture(window, capture);
-    void this.present(window, {
+    this.present(window, {
       scanning: true,
       imageWidth,
       imageHeight,
       found: true,
       status: null,
       badges,
-    });
+    }, "progress");
   }
 
   onHidden(handler: () => void): void {
@@ -140,14 +143,14 @@ export class PriceOverlay {
   ): void {
     const window = this.ensureWindow();
     this.placeOnCapture(window, capture);
-    void this.present(window, {
+    this.present(window, {
       scanning: false,
       imageWidth,
       imageHeight,
       found,
       status,
       badges,
-    });
+    }, "badges");
     if (this.hideTimer) clearTimeout(this.hideTimer);
     this.hideTimer = setTimeout(() => this.hide(), Math.max(3, timeoutSeconds) * 1000);
   }
@@ -157,14 +160,14 @@ export class PriceOverlay {
     const display = screen.getDisplayNearestPoint(point);
     const window = this.ensureWindow();
     this.placeOnCursorDisplay(window);
-    void this.present(window, {
+    this.present(window, {
       scanning: false,
       imageWidth: display.bounds.width,
       imageHeight: display.bounds.height,
       found: false,
       status: message,
       badges: [],
-    });
+    }, "status");
     if (this.hideTimer) clearTimeout(this.hideTimer);
     this.hideTimer = setTimeout(() => this.hide(), Math.max(3, timeoutSeconds) * 1000);
   }
@@ -175,31 +178,51 @@ export class PriceOverlay {
     this.window = null;
   }
 
-  private windowVisible(): boolean {
-    return Boolean(this.window && !this.window.isDestroyed() && this.window.isVisible());
-  }
-
-  private async present(window: BrowserWindow, payload: Record<string, unknown>): Promise<void> {
+  private present(window: BrowserWindow, payload: Record<string, unknown>, kind: string): void {
+    this.shown = true;
+    this.keepNativeShown(window);
     const paintId = this.paint.nextFrame();
-    const alreadyVisible = this.windowVisible();
-    if (!alreadyVisible) this.awaitingShow = true;
-    await this.ensureLoaded(window);
-    if (!this.paint.isLatest(paintId) || window.isDestroyed()) return;
-    window.setIgnoreMouseEvents(true, { forward: true });
     window.webContents.send("overlay:update", { ...payload, paintId });
-    const decision = await this.paint.whenReady(paintId, alreadyVisible);
-    if (decision !== "show" || !this.paint.isLatest(paintId) || window.isDestroyed()) return;
-    this.awaitingShow = false;
-    if (!window.isVisible()) window.showInactive();
+    this.log(`show ${kind}`);
   }
 
-  private ensureLoaded(window: BrowserWindow): Promise<void> {
-    if (!window.webContents.isLoading()) return Promise.resolve();
-    return new Promise((resolve) => {
-      const done = () => resolve();
-      window.webContents.once("did-finish-load", done);
-      window.webContents.once("did-fail-load", done);
+  private clearContent(): void {
+    if (!this.window || this.window.isDestroyed()) return;
+    const paintId = this.paint.nextFrame();
+    this.window.webContents.send("overlay:update", {
+      clear: true,
+      scanning: false,
+      found: false,
+      status: null,
+      badges: [],
+      paintId,
     });
+    this.keepNativeShown(this.window);
+  }
+
+  private async waitForClearPaint(): Promise<void> {
+    const paintId = this.paint.nextFrame();
+    if (this.window && !this.window.isDestroyed()) {
+      this.window.webContents.send("overlay:update", {
+        clear: true,
+        scanning: false,
+        found: false,
+        status: null,
+        badges: [],
+        paintId,
+      });
+    }
+    await this.paint.waitFor(paintId);
+    this.log("capture-clear painted");
+  }
+
+  private keepNativeShown(window: BrowserWindow): void {
+    if (window.isDestroyed()) return;
+    window.setIgnoreMouseEvents(true, { forward: true });
+    window.setAlwaysOnTop(true, "screen-saver");
+    window.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+    if (!window.isVisible()) window.showInactive();
+    window.moveTop();
   }
 
   private ensureWindow(): BrowserWindow {
@@ -215,6 +238,7 @@ export class PriceOverlay {
       hasShadow: false,
       show: false,
       fullscreenable: false,
+      backgroundColor: "#00000000",
       webPreferences: {
         preload: join(__dirname, "overlayPreload.js"),
         contextIsolation: true,
@@ -227,6 +251,9 @@ export class PriceOverlay {
     this.window.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
     this.window.setIgnoreMouseEvents(true, { forward: true });
     this.window.loadFile(join(__dirname, "..", "renderer", "overlay.html"));
+    this.window.webContents.once("did-finish-load", () => {
+      if (this.window && !this.window.isDestroyed()) this.keepNativeShown(this.window);
+    });
     if (!this.listening) {
       this.listening = true;
       ipcMain.on("overlay:painted", (event, paintId: unknown) => {
@@ -262,5 +289,10 @@ export class PriceOverlay {
       width: Math.round(display.bounds.width),
       height: Math.round(display.bounds.height),
     });
+  }
+
+  private log(event: string): void {
+    const session = this.sessionSource();
+    logEvent(`overlay ${event} session ${session ?? "-"}`);
   }
 }

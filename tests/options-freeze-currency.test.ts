@@ -26,9 +26,9 @@ describe("installed plugin scan library", () => {
   it("does not use an older plugin scan library that does not know Chaos + Divine", () => {
     const oldSource = 'if (currency === "ecd") return formatTiered(value, rates);';
     const currentSource = 'if (currency === "cd") return formatChaosDivine(value);';
-    expect(shouldUsePluginScan("0.4.4", "0.4.7", oldSource)).toBe(false);
-    expect(shouldUsePluginScan("0.4.6", "0.4.7", currentSource)).toBe(false);
-    expect(shouldUsePluginScan("0.4.7", "0.4.7", currentSource)).toBe(true);
+    expect(shouldUsePluginScan("0.4.4", "0.4.8", oldSource)).toBe(false);
+    expect(shouldUsePluginScan("0.4.7", "0.4.8", currentSource)).toBe(false);
+    expect(shouldUsePluginScan("0.4.8", "0.4.8", currentSource)).toBe(true);
     expect(sanitizeSettings({ displayCurrency: "cd" }).displayCurrency).toBe("cd");
   });
 });
@@ -46,5 +46,8 @@ describe("options currency and refresh", () => {
     expect(main).not.toContain("settings = { ...settings, displayCurrency:");
     expect(main).toContain("prices:update");
     expect(main).toContain("mainWindow.isVisible()");
+    expect(main).toContain("version: VERSION");
+    const rendererStatus = readFileSync(new URL("../src/renderer/app.js", import.meta.url), "utf8");
+    expect(rendererStatus).toContain("Installed version");
   });
 });

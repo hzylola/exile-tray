@@ -209,6 +209,7 @@ function publicState(includePrices = true) {
   const decision = decideCheckerActions(snapshot, managedPaths(), checkerEnabled(), checkerHold());
   return {
     disclaimer: GGG_DISCLAIMER,
+    version: VERSION,
     platform: process.platform,
     settings,
     paths,
@@ -249,7 +250,8 @@ function broadcast(force = false): void {
   const games = [];
   if (state.decision.presence.poe1) games.push("PoE 1");
   if (state.decision.presence.poe2) games.push("PoE 2");
-  tray?.setToolTip(games.length ? `Exile Tray · ${games.join(" + ")}` : "Exile Tray");
+  const versionLabel = `Exile Tray ${VERSION}`;
+  tray?.setToolTip(games.length ? `${versionLabel} · ${games.join(" + ")}` : versionLabel);
   if (!mainWindow || mainWindow.isDestroyed() || !mainWindow.isVisible()) return;
   const key = JSON.stringify(state);
   if (force || key !== lastBroadcastKey) {
@@ -310,7 +312,7 @@ function createWindow(): void {
 function createTray(): void {
   const icon = nativeImage.createFromPath(join(__dirname, "..", "resources", "icon.png"));
   tray = new Tray(icon.isEmpty() ? nativeImage.createEmpty() : icon);
-  tray.setToolTip("Exile Tray");
+  tray.setToolTip(`Exile Tray ${VERSION}`);
   tray.on("click", showWindow);
   rebuildTray();
 }
@@ -611,7 +613,7 @@ async function handleHotkey(): Promise<void> {
           broadcast();
           await refreshAndWait(["poe2"], true);
           if (!scanSessions.isCurrent(session)) return;
-          overlay?.hideForCapture();
+          await overlay?.hideForCapture();
           await delay(CAPTURE_SETTLE_MS);
         }
       }
@@ -730,7 +732,7 @@ async function runRewardScan(): Promise<void> {
       startEscapePoll();
       broadcast();
       await refreshAndWait(["poe2"], true);
-      overlay?.hideForCapture();
+      await overlay?.hideForCapture();
       await delay(CAPTURE_SETTLE_MS);
     }
     const cached = prices?.poe2?.lines ?? [];
@@ -941,7 +943,8 @@ async function readDismissKeys(script: string): Promise<{ escape: boolean; left:
 async function captureFocusedWindow(title: string, imagePath: string) {
   const epoch = currentScanSession() ?? scanEpoch;
   if (!scanSessions.canDraw(epoch)) throw new Error("The previous reward scan was abandoned.");
-  overlay?.hideForCapture();
+  await overlay?.hideForCapture();
+  if (!scanSessions.canDraw(epoch)) throw new Error("The previous reward scan was abandoned.");
   try {
     let capture;
     if (windowsHost) {
@@ -1390,6 +1393,7 @@ if (!gotLock) {
     adapter = new WindowsAdapter(watcherScriptPath(app.getAppPath()));
     adapter.start();
     overlay = new PriceOverlay();
+    overlay.setSessionSource(() => scanSessions.id());
     overlay.prepare();
     overlay.onHidden(() => {
       dismissScanSession();

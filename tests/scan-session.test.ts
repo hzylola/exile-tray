@@ -33,47 +33,46 @@ describe("overlapping scan sessions", () => {
 });
 
 describe("overlay paint", () => {
-  it("shows a hidden window only after the new frame is painted, and updates a visible one in place", async () => {
+  it("waits for a cleared frame to paint, and treats a newer clear as stale", async () => {
     const gate = new OverlayPaintGate();
-    const events: string[] = [];
     const hidden = new Promise<void>(() => undefined);
 
     const first = gate.nextFrame();
-    events.push(`send:${first}`);
-    const firstReady = gate.whenReady(first, false, () => hidden);
+    const firstReady = gate.waitFor(first, () => hidden);
     gate.ack(first);
-    expect(await firstReady).toBe("show");
-    events.push(`show:${first}`);
+    expect(await firstReady).toBe("painted");
 
-    const progress = gate.nextFrame();
-    events.push(`send:${progress}`);
-    expect(await gate.whenReady(progress, true, () => hidden)).toBe("update");
-
-    gate.cancel();
     const stale = gate.nextFrame();
-    const staleReady = gate.whenReady(stale, false, () => hidden);
+    const staleReady = gate.waitFor(stale, () => hidden);
     gate.cancel();
     expect(await staleReady).toBe("stale");
-
-    expect(events).toEqual([`send:${first}`, `show:${first}`, `send:${progress}`]);
   });
 
-  it("shows after the fallback when the renderer does not ack", async () => {
+  it("finishes the clear wait after the fallback when the renderer does not ack", async () => {
     const gate = new OverlayPaintGate();
     const id = gate.nextFrame();
-    const decision = await gate.whenReady(id, false, (ms) => new Promise((resolve) => setTimeout(resolve, ms)), 20);
-    expect(decision).toBe("show");
+    const decision = await gate.waitFor(id, (ms) => new Promise((resolve) => setTimeout(resolve, ms)), 20);
+    expect(decision).toBe("painted");
   });
 
-  it("sends the new overlay frame before showing the window", () => {
+  it("keeps the native overlay window shown and clears content on hide", () => {
     const overlay = readFileSync(new URL("../src/main/overlay.ts", import.meta.url), "utf8");
     const renderer = readFileSync(new URL("../src/renderer/overlay.js", import.meta.url), "utf8");
     const preload = readFileSync(new URL("../src/main/overlayPreload.ts", import.meta.url), "utf8");
+    const main = readFileSync(new URL("../src/main/index.ts", import.meta.url), "utf8");
     expect(overlay).toContain("clear: true");
     expect(overlay).toContain("backgroundThrottling: false");
     expect(overlay).toContain("setBackgroundThrottling(false)");
-    expect(overlay.indexOf('webContents.send("overlay:update"')).toBeLessThan(overlay.indexOf("showInactive()"));
-    expect(overlay).toContain("whenReady");
+    expect(overlay).toContain("return this.shown");
+    expect(overlay).not.toContain("this.window.hide()");
+    expect(overlay).not.toContain("whenReady");
+    expect(overlay).toContain("hideForCapture");
+    expect(overlay).toContain("waitForClearPaint");
+    expect(overlay).toContain("setIgnoreMouseEvents(true, { forward: true })");
+    expect(overlay).toContain("focusable: false");
+    expect(overlay).toContain("overlay ${event} session");
+    expect(main).toContain("await overlay?.hideForCapture()");
+    expect(main).toContain("Exile Tray ${VERSION}");
     expect(renderer).toContain("requestAnimationFrame");
     expect(renderer).toContain("exileOverlay.painted");
     expect(preload).toContain("overlay:painted");
