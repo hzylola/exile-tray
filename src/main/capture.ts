@@ -67,6 +67,14 @@ export class WindowsHost {
     });
   }
 
+  probe(title: string, outPath: string, maxWidth = 640): Promise<WindowCapture> {
+    return this.request({ cmd: "probe", title, path: outPath, maxWidth: String(maxWidth) }).then((parsed) => {
+      const result = parsed as WindowCapture & { ok?: boolean; error?: string };
+      if (!result.ok) throw new Error(result.error || "The game window could not be checked.");
+      return result;
+    });
+  }
+
   stop(): void {
     this.resetHelper();
   }

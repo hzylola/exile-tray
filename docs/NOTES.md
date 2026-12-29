@@ -44,7 +44,7 @@ Version 0.4 loads built-in checker plugins, catalog plugins, and user plugins fr
 
 App updates come from GitHub Releases of `hzylola/exile-tray`. The Setup build uses electron-updater. The portable build only notifies and links to the release.
 
-Z Trade Altars is a plugin slot only. No Ritual screenshots were available, so altar recognition was not invented.
+Z Trade Altars reads the Ritual Favours grid locally from one hotkey capture. Uniques listed twice on poe.ninja, once on the normal base and once on a Runeforged or Runemastered base, use the normal base price. A range stays only when the icon still maps to more than one ordinary variant.
 
 ## Reward recognition
 

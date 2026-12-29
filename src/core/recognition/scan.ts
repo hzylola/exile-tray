@@ -19,6 +19,7 @@ export interface ScanBadge {
   label: "no-data" | "not-tradeable" | null;
   box: Rect;
   anchor: { x: number; y: number };
+  recommended?: boolean;
 }
 
 export const NO_DATA_LABEL = "No poe.ninja data";

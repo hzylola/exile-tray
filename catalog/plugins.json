@@ -4,22 +4,22 @@
     {
       "id": "z-trade-expedition",
       "name": "Z Trade: Expedition",
-      "version": "0.4.9",
-      "description": "Reads the Runeshape Combinations panel after one hotkey press and shows cached prices.",
+      "version": "0.5.0",
+      "description": "Reads Runeshape Combinations and Uncharted Waters rumours, then shows cached prices and rumour ranks.",
       "apiVersion": 1,
-      "downloadUrl": "https://github.com/hzylola/exile-tray/releases/download/v0.4.9/z-trade-expedition-0.4.9.zip",
-      "sha256": "ad8285129c0d52a43ac58ce11519ce97f5f30aab6e6e9be1a3a72e071815a4ae",
-      "size": 246837
+      "downloadUrl": "https://github.com/hzylola/exile-tray/releases/download/v0.5.0/z-trade-expedition-0.5.0.zip",
+      "sha256": "6a72ca2e411d957212a94e64baed55ed675ae9047bc51304915361d6dfef5dfd",
+      "size": 283837
     },
     {
       "id": "z-trade-altars",
-      "name": "Z Trade: Altars",
-      "version": "0.4.9",
-      "description": "Ritual altar prices. This slot is present, but altar recognition is not implemented yet.",
+      "name": "Z Trade: Altars (Beta)",
+      "version": "0.5.0",
+      "description": "Beta. Reads the Ritual Favours window and shows cached prices.",
       "apiVersion": 1,
-      "downloadUrl": "https://github.com/hzylola/exile-tray/releases/download/v0.4.9/z-trade-altars-0.4.9.zip",
-      "sha256": "0d67df690c5909caffffeff0a9765421c8c3610e57790efcc807d06f49d28195",
-      "size": 559
+      "downloadUrl": "https://github.com/hzylola/exile-tray/releases/download/v0.5.0/z-trade-altars-0.5.0.zip",
+      "sha256": "03903c4f77df335e33fe877f7e5fccf579e5bbc8bbd64f330187bc35c71a4575",
+      "size": 990
     }
   ]
 }

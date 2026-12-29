@@ -14,13 +14,13 @@ const plugins = [
   {
     id: "z-trade-expedition",
     name: "Z Trade: Expedition",
-    description: "Reads the Runeshape Combinations panel after one hotkey press and shows cached prices.",
+    description: "Reads Runeshape Combinations and Uncharted Waters rumours, then shows cached prices and rumour ranks.",
     withScanLib: true,
   },
   {
     id: "z-trade-altars",
-    name: "Z Trade: Altars",
-    description: "Ritual altar prices. This slot is present, but altar recognition is not implemented yet.",
+    name: "Z Trade: Altars (Beta)",
+    description: "Beta. Reads the Ritual Favours window and shows cached prices.",
     withScanLib: false,
   },
 ];

@@ -1,3 +1,4 @@
+import { decode as decodeWebp } from "@cwasm/webp";
 import jpeg from "jpeg-js";
 import { PNG } from "pngjs";
 
@@ -27,7 +28,11 @@ export function decodeImage(bytes: Buffer): Raster {
     const decoded = jpeg.decode(bytes, { useTArray: true, formatAsRGBA: true });
     return { width: decoded.width, height: decoded.height, data: decoded.data };
   }
-  throw new Error("The image is not a PNG or JPEG.");
+  if (bytes.length >= 12 && bytes.subarray(0, 4).toString("ascii") === "RIFF" && bytes.subarray(8, 12).toString("ascii") === "WEBP") {
+    const decoded = decodeWebp(bytes);
+    return { width: decoded.width, height: decoded.height, data: Uint8Array.from(decoded.data) };
+  }
+  throw new Error("The image is not a PNG, JPEG, or WebP.");
 }
 
 export function encodePng(image: Raster): Buffer {

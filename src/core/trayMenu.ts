@@ -32,8 +32,8 @@ export function buildTrayMenuModel(plugins: PluginRecord[]): TrayMenuNode[] {
       },
       {
         id: "z-trade-altars",
-        label: altars?.status === "removed" ? "Altars (removed)" : "Altars (not implemented yet)",
-        enabled: false,
+        label: altarsLabel(altars),
+        enabled: altars?.status === "enabled",
       },
     ],
   });
@@ -48,6 +48,12 @@ function expeditionLabel(expedition: PluginRecord | undefined): string {
   if (!expedition || expedition.status === "removed") return "Expedition (not installed)";
   if (expedition.status === "enabled") return "Expedition";
   return "Expedition (off)";
+}
+
+function altarsLabel(altars: PluginRecord | undefined): string {
+  if (!altars || altars.status === "removed") return "Altars (Beta, not installed)";
+  if (altars.status === "enabled") return "Altars (Beta)";
+  return "Altars (Beta, off)";
 }
 
 function checkerNode(game: GameId, label: string, enabled: boolean): TrayMenuNode {

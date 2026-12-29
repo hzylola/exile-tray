@@ -8,8 +8,8 @@ This product isn't affiliated with or endorsed by Grinding Gear Games in any way
 
 Download the latest release from [GitHub Releases](https://github.com/hzylola/exile-tray/releases):
 
-- `ExileTray-0.4.9-win-x64.exe` — Setup installer. This build can update itself.
-- `ExileTray-0.4.9-portable.exe` — runs without installing Exile Tray. This build checks for updates and opens the release page. It does not replace itself.
+- `ExileTray-0.5.0-win-x64.exe` — Setup installer. This build can update itself.
+- `ExileTray-0.5.0-portable.exe` — runs without installing Exile Tray. This build checks for updates and opens the release page. It does not replace itself.
 
 Windows SmartScreen may warn because the files are not signed.
 
@@ -30,11 +30,11 @@ Exile Tray downloads those checkers only from their official GitHub releases.
 - Updates poe.ninja when the app starts, and again from the tray with **Update from poe.ninja**. A scan uses the saved prices, and downloads again only when that copy is older than the refresh interval in Options. The default interval is 24 hours. If a download fails, the saved prices stay in use.
 - Checks GitHub Releases for a newer Exile Tray on startup and every 6 hours. **Check for updates** is in the tray menu.
 - Has one Exile Tray tray icon. Its menu includes the official checker actions that can be triggered without modifying those apps, Z Trade, **Update from poe.ninja**, **Check for updates**, **Options**, and **Quit**.
-- Options includes the scan hotkey, the league for each game, the currency used to display prices, the refresh interval, and plugin management. Click the hotkey and press a combination, a function key, or a numpad key. The new hotkey is saved immediately. Unsaved Options edits stay in the form until Save options. The default hotkey is Ctrl+Shift+Q.
-- In Path of Exile 2, one hotkey press captures the game window once, reads the Runeshape Combinations panel locally, and draws prices from the saved poe.ninja cache.
+- Options is split into General, Awakened PoE Trade, Exiled Exchange 2, Z Trade Expedition, Z Trade Altars (Beta), and Plugins. General holds the league for each game, the display currency, and the refresh interval. Each Z Trade plugin has its own hotkey. Expedition defaults to Ctrl+Shift+Q. Plugins may share one key; the screen router then sends the capture to the matching window. Automatic mode is on by default and can be turned off in each plugin tab. The hotkey still works.
+- In Path of Exile 2, one capture reads the Runeshape Combinations panel locally and draws prices from the saved poe.ninja cache. The recommended row gets a gold frame and a star. Uncharted Waters rumours get a short rank badge beside each line.
 - Loads extra plugins from the user plugins folder. See [PLUGINS.md](PLUGINS.md).
 
-Z Trade Altars is a plugin slot. Ritual recognition is not implemented yet.
+Z Trade Altars is a Beta plugin for the Ritual Favours window. It can be enabled, disabled, or removed without Z Trade Expedition. The router sends each capture only to the matching plugin, so Altars does not slow Expedition.
 
 ## Official checker tray actions
 
@@ -50,7 +50,7 @@ Those official apps keep their own tray icons. Exile Tray cannot hide them witho
 - It does not read or change game memory or game files.
 - It does not press keys or click in the game.
 - It does not watch the screen in the background. The hotkey takes one capture of the focused game window.
-- It does not invent Ritual altar recognition.
+- Z Trade Altars reads the Ritual Favours window from that same capture.
 - It does not include a poe.ninja backend. The price address can be changed in Options.
 
 ## poe.ninja

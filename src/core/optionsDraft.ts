@@ -1,8 +1,16 @@
+import { GambleOrderEntry, RecommendRule, defaultRecommendSettings } from "./recommend.js";
+import { RumourEntry, DEFAULT_RUMOURS } from "./rumours.js";
+
 export interface OptionsDraft {
   checkerPathPoe1: string;
   checkerPathPoe2: string;
   startWithWindows: boolean;
   hotkey: string;
+  altarsHotkey: string;
+  debugHotkey: string;
+  debugShot: boolean;
+  expeditionAutomatic: boolean;
+  altarsAutomatic: boolean;
   ninjaBaseUrl: string;
   contact: string;
   priceRefreshHours: string;
@@ -10,6 +18,11 @@ export interface OptionsDraft {
   leaguePoe1: string;
   leaguePoe2: string;
   displayCurrency: string;
+  recommendRules: RecommendRule[];
+  gambleOrder: GambleOrderEntry[];
+  gambleThresholdChaos: string;
+  gamblesNeverBeatGuaranteed: boolean;
+  rumours: RumourEntry[];
 }
 
 export interface OptionsViewState {
@@ -28,6 +41,11 @@ export function draftFromSettings(settings: {
   checkerPathPoe2?: string;
   startWithWindows?: boolean;
   hotkey?: string;
+  altarsHotkey?: string;
+  debugHotkey?: string;
+  debugShot?: boolean;
+  expeditionAutomatic?: boolean;
+  altarsAutomatic?: boolean;
   ninjaBaseUrl?: string;
   contact?: string;
   priceRefreshHours?: number;
@@ -35,12 +53,23 @@ export function draftFromSettings(settings: {
   leaguePoe1?: string;
   leaguePoe2?: string;
   displayCurrency?: string;
+  recommendRules?: RecommendRule[];
+  gambleOrder?: GambleOrderEntry[];
+  gambleThresholdChaos?: number;
+  gamblesNeverBeatGuaranteed?: boolean;
+  rumours?: RumourEntry[];
 }): OptionsDraft {
+  const defaults = defaultRecommendSettings();
   return {
     checkerPathPoe1: settings.checkerPathPoe1 ?? "",
     checkerPathPoe2: settings.checkerPathPoe2 ?? "",
     startWithWindows: Boolean(settings.startWithWindows),
     hotkey: settings.hotkey ?? "",
+    altarsHotkey: settings.altarsHotkey ?? "Ctrl+Shift+R",
+    debugHotkey: settings.debugHotkey ?? "Alt+W",
+    debugShot: Boolean(settings.debugShot),
+    expeditionAutomatic: settings.expeditionAutomatic !== false,
+    altarsAutomatic: settings.altarsAutomatic !== false,
     ninjaBaseUrl: settings.ninjaBaseUrl ?? "",
     contact: settings.contact ?? "",
     priceRefreshHours: String(settings.priceRefreshHours ?? 24),
@@ -48,11 +77,21 @@ export function draftFromSettings(settings: {
     leaguePoe1: settings.leaguePoe1 ?? "",
     leaguePoe2: settings.leaguePoe2 ?? "",
     displayCurrency: settings.displayCurrency ?? "ecd",
+    recommendRules: (settings.recommendRules ?? defaults.rules).map((rule) => ({ ...rule })),
+    gambleOrder: (settings.gambleOrder ?? defaults.gambleOrder).map((entry) => ({ ...entry })),
+    gambleThresholdChaos: String(settings.gambleThresholdChaos ?? defaults.gambleThresholdChaos),
+    gamblesNeverBeatGuaranteed: settings.gamblesNeverBeatGuaranteed !== false,
+    rumours: (settings.rumours ?? DEFAULT_RUMOURS).map((entry) => ({ ...entry })),
   };
 }
 
 export function draftsEqual(left: OptionsDraft, right: OptionsDraft): boolean {
-  return (Object.keys(left) as Array<keyof OptionsDraft>).every((key) => left[key] === right[key]);
+  return (Object.keys(left) as Array<keyof OptionsDraft>).every((key) => {
+    const a = left[key];
+    const b = right[key];
+    if (typeof a === "object" || typeof b === "object") return JSON.stringify(a) === JSON.stringify(b);
+    return a === b;
+  });
 }
 
 /** Plugin list refreshes keep the current draft. Clean forms adopt the saved settings. */

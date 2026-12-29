@@ -1,6 +1,6 @@
 # Exile Tray plugins
 
-This guide is for a person or an AI coding assistant adding a plugin to Exile Tray 0.4.9.
+This guide is for a person or an AI coding assistant adding a plugin to Exile Tray 0.5.0.
 
 Exile Tray is a small host. Features live in plugins. A plugin can be added, enabled, disabled, or removed without changing the other plugins.
 
@@ -8,11 +8,11 @@ This product isn't affiliated with or endorsed by Grinding Gear Games in any way
 
 ## Rules that every plugin must follow
 
-- Read the screen only after the player presses the hotkey.
-- Take at most one screenshot for that key press. The host enforces this.
+- Read the screen after the player presses the plugin hotkey, or when the host automatic watcher has already decided a matching window is open.
+- Take at most one screenshot for that scan. The host enforces this.
 - Do not press keys, click, or move the mouse in the game.
 - Do not read game memory or game files.
-- Do not scan in the background or on a timer.
+- Do not start your own background scan loop. The host owns the automatic watcher.
 - Do not download prices during a scan unless the host has already decided the saved copy is older than the refresh interval. Prefer `host.prices`.
 
 ## Where plugins live
@@ -29,7 +29,7 @@ Catalog plugins are installed from this repository and can be updated separately
 | Id | Name |
 | --- | --- |
 | `z-trade-expedition` | Z Trade Expedition. Runeshape Combinations prices. |
-| `z-trade-altars` | Z Trade Altars. Slot only. Ritual recognition is not implemented. |
+| `z-trade-altars` | Z Trade Altars. Ritual Favours prices. |
 
 The catalog is `catalog/plugins.json`. Each entry has a GitHub Release download URL and a SHA-256 checksum. Exile Tray installs a catalog plugin only when that checksum matches. If the catalog cannot be downloaded, the plugins already installed stay in use.
 

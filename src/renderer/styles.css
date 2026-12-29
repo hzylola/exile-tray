@@ -46,6 +46,13 @@ nav button.active, button.primary { border-color: var(--accent); }
 .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin: 8px 0; }
 label { display: block; margin: 10px 0 4px; }
 input[type="text"], select { width: min(520px, 100%); }
+.options-tabs { display: flex; gap: 8px; flex-wrap: wrap; margin: 0 0 12px; }
+.options-tabs button.active { border-color: var(--accent); color: var(--accent); }
+.recommend-table td, .rumour-table td { vertical-align: middle; }
+.recommend-table input, .rumour-table input, .rumour-table select { width: 100%; }
+.switch { display: inline-flex; align-items: center; gap: 8px; }
+.add-panel { border: 1px solid var(--line); border-radius: 8px; padding: 10px; margin-top: 8px; }
+.drag-handle { cursor: grab; color: var(--muted); }
 table { width: 100%; border-collapse: collapse; font-size: 14px; }
 th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
 img.icon { width: 24px; height: 24px; object-fit: contain; }

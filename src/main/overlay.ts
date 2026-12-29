@@ -23,6 +23,10 @@ type OverlayBadge = {
   trend?: string | null;
   sizePx?: number | null;
   label?: string | null;
+  placement?: string | null;
+  fitWidth?: number | null;
+  recommended?: boolean;
+  rumour?: boolean;
 };
 
 export class PriceOverlay {
@@ -127,6 +131,10 @@ export class PriceOverlay {
         trend: badge.trend,
         sizePx: badge.sizePx,
         label: badge.label,
+        placement: "placement" in badge ? (badge as { placement?: string | null }).placement ?? null : null,
+        fitWidth: "fitWidth" in badge ? (badge as { fitWidth?: number | null }).fitWidth ?? null : null,
+        recommended: "recommended" in badge ? Boolean((badge as { recommended?: boolean }).recommended) : false,
+        rumour: "rumour" in badge ? Boolean((badge as { rumour?: boolean }).rumour) : false,
       })),
       timeoutSeconds,
     );

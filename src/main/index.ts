@@ -28,8 +28,13 @@ import { reparseSnapshotFromCache, snapshotNeedsChangeData } from "../core/price
 import { scanNeedsPriceRefresh } from "../core/prices/refreshPolicy.js";
 import { recognizeRewardImage } from "../core/recognition/recognize.js";
 import { createTesseractEngine } from "../core/recognition/ocr.js";
-import { decodeImage } from "../core/recognition/image.js";
 import { ScanProgress, ScanResult } from "../core/recognition/scan.js";
+import { applyRecommendation, recommendSettingsFrom } from "../core/applyRecommend.js";
+import { classifyImageBytes, classifyRaster, contentHash, nextWatchState, RouteDecision, WatchState } from "../core/router.js";
+import { decodeImage } from "../core/recognition/image.js";
+import { LogbookScanResult } from "../core/recognition/logbook.js";
+import { RitualScanResult } from "../core/recognition/altars/scan.js";
+import { cacheRitualIcons } from "../core/recognition/altars/iconCache.js";
 import { ScanSessionGate, workerMessageMatches } from "../core/scanSession.js";
 import { migrateLoadedSettings, sanitizeSettings, userAgent, AppSettings } from "../core/settings.js";
 import { clickDismissStart, noteOverlayClick, ClickDismissState } from "../core/overlayDismiss.js";
@@ -72,7 +77,8 @@ let scanRequestId = 0;
 const scanSessions = new ScanSessionGate();
 const pendingScanRejects = new Set<(error: Error) => void>();
 const heldQuit = { poe1: false, poe2: false };
-let activeCapture: { x: number; y: number; width: number; height: number; path?: string; title?: string } | null = null;
+let activeCapture: { x: number; y: number; width: number; height: number; path: string; title: string } | null = null;
+const ritualPresentCache = new Map<string, boolean>();
 let progressImage = { width: 1, height: 1 };
 let progressSlots: Array<{ x: number; y: number; priceText: string; detail?: string | null; tier?: string | null; placeholder?: boolean; low?: { text: string; tier: string } | null; high?: { text: string; tier: string } | null; trend?: string | null; sizePx?: number | null; label?: string | null } | null> = [];
 let escapeTimer: NodeJS.Timeout | null = null;
@@ -84,6 +90,13 @@ let prices: PriceSnapshot | null = null;
 let priceError: string | null = null;
 let priceBusy = false;
 let registeredHotkey: string | null = null;
+let registeredHotkeys: string[] = [];
+let activeRoute: string | null = null;
+let watchState: WatchState = { misses: 0, lastHash: null, lastKind: "none", showing: false };
+let watchBusy = false;
+let watchTimer: NodeJS.Timeout | null = null;
+let lastAtlasCheck = 0;
+let lastDebugReport: string[] = [];
 let hotkeyError: string | null = null;
 let lastNotice = "";
 let hotkeyCaptureUsed = false;
@@ -93,6 +106,7 @@ const downloads: Partial<Record<GameId, string>> = {};
 const startedByUs = new Set<GameId>();
 const lastStartAt: Partial<Record<GameId, number>> = {};
 const hotkeyHandlers: Array<() => void | Promise<void>> = [];
+const pluginHotkeyHandlers = new Map<string, Array<() => void | Promise<void>>>();
 const priceWaiters: Array<() => void> = [];
 let staleTimer: NodeJS.Timeout | null = null;
 
@@ -106,6 +120,10 @@ function settingsPath(): string {
 
 function pluginStatePath(): string {
   return join(dataDir(), "plugins.json");
+}
+
+function ritualIconDir(): string {
+  return join(dataDir(), "ritual-icons");
 }
 
 function pluginsDir(): string {
@@ -286,10 +304,10 @@ function showOptions(): void {
 
 function createWindow(): void {
   mainWindow = new BrowserWindow({
-    width: 980,
-    height: 760,
-    minWidth: 760,
-    minHeight: 560,
+    width: 1360,
+    height: 860,
+    minWidth: 980,
+    minHeight: 640,
     show: false,
     autoHideMenuBar: true,
     webPreferences: {
@@ -389,6 +407,13 @@ async function onTrayAction(id: string): Promise<void> {
     broadcast();
     return;
   }
+  if (id === "z-trade-altars") {
+    lastNotice = pluginOn("z-trade-altars")
+      ? "Open the Ritual Favours window in Path of Exile 2 and press the hotkey."
+      : "Z Trade Altars is turned off.";
+    broadcast();
+    return;
+  }
   const [game, action] = id.split(":") as [GameId | string, string | undefined];
   if ((game === "poe1" || game === "poe2") && action) {
     await runCheckerAction(game, action);
@@ -466,6 +491,9 @@ function startWorker(): void {
         lastNotice = "poe.ninja update failed for part of the download. Saved prices were kept where needed.";
       }
       savePrices();
+      void cacheRitualIcons(ritualIconDir(), prices.poe2.lines, userAgent(VERSION, settings.contact)).catch(() => {
+        // A missed icon stays absent. The next price refresh tries again.
+      });
       finishPriceWaiters();
       broadcast();
     } else if (message.type === "error") {
@@ -546,19 +574,45 @@ function syncHotkey(): void {
     : null;
   const appFocused = Boolean(mainWindow?.isFocused());
   const want = shouldRegisterHotkey(focused, appFocused);
-  const parsed = parseHotkey(settings.hotkey);
-  if (!want || !parsed) {
-    if (registeredHotkey) {
-      globalShortcut.unregister(registeredHotkey);
-      registeredHotkey = null;
-    }
+  const wanted = hotkeyRegistrations();
+  if (!want || wanted.length === 0) {
+    unregisterScanHotkeys();
     return;
   }
-  if (registeredHotkey === parsed.accelerator) return;
-  if (registeredHotkey) globalShortcut.unregister(registeredHotkey);
-  const ok = globalShortcut.register(parsed.accelerator, onHotkey);
-  registeredHotkey = ok ? parsed.accelerator : null;
+  const key = wanted.map((item) => item.accelerator).sort().join("|");
+  if (registeredHotkey === key) return;
+  unregisterScanHotkeys();
+  let ok = true;
+  for (const item of wanted) {
+    const registered = globalShortcut.register(item.accelerator, item.handler);
+    if (registered) registeredHotkeys.push(item.accelerator);
+    else ok = false;
+  }
+  registeredHotkey = ok ? key : null;
   reportHotkeyRegistration(ok);
+}
+
+function hotkeyRegistrations(): Array<{ accelerator: string; handler: () => void }> {
+  const items: Array<{ accelerator: string; handler: () => void }> = [];
+  const expedition = pluginOn("z-trade-expedition") ? parseHotkey(settings.hotkey) : null;
+  const altars = pluginOn("z-trade-altars") ? parseHotkey(settings.altarsHotkey) : null;
+  if (expedition && altars && expedition.accelerator === altars.accelerator) {
+    items.push({ accelerator: expedition.accelerator, handler: () => { void handleHotkey("shared"); } });
+  } else {
+    if (expedition) items.push({ accelerator: expedition.accelerator, handler: () => { void handleHotkey("expedition"); } });
+    if (altars) items.push({ accelerator: altars.accelerator, handler: () => { void handleHotkey("altars"); } });
+  }
+  if (settings.debugShot) {
+    const debug = parseHotkey(settings.debugHotkey);
+    if (debug) items.push({ accelerator: debug.accelerator, handler: () => { void handleDebugShot(); } });
+  }
+  return items;
+}
+
+function unregisterScanHotkeys(): void {
+  for (const accelerator of registeredHotkeys) globalShortcut.unregister(accelerator);
+  registeredHotkeys = [];
+  registeredHotkey = null;
 }
 
 function reportHotkeyRegistration(ok: boolean): void {
@@ -578,21 +632,17 @@ function probeHotkeyAvailability(): void {
     hotkeyError = null;
     return;
   }
-  if (registeredHotkey === parsed.accelerator) {
+  if (registeredHotkeys.includes(parsed.accelerator)) {
     hotkeyError = null;
     return;
   }
-  const ok = globalShortcut.register(parsed.accelerator, onHotkey);
+  const ok = globalShortcut.register(parsed.accelerator, () => { void handleHotkey("expedition"); });
   if (ok) globalShortcut.unregister(parsed.accelerator);
   reportHotkeyRegistration(ok);
 }
 
-function onHotkey(): void {
-  void handleHotkey();
-}
-
-async function handleHotkey(): Promise<void> {
-  if (overlay?.visible() || scanLive) {
+async function handleHotkey(source: "expedition" | "altars" | "shared" | "auto" = "shared"): Promise<void> {
+  if (source !== "auto" && (overlay?.visible() || scanLive)) {
     dismissScanSession();
     overlay?.hide();
     stopEscapePoll();
@@ -601,10 +651,11 @@ async function handleHotkey(): Promise<void> {
   const session = beginScanSession();
   hotkeyActive = true;
   hotkeyCaptureUsed = false;
+  activeRoute = null;
   if (scanJobs > 0) abandonScanWorker();
   try {
     await scanSessions.storage.run(session, async () => {
-      if (pluginOn("z-trade-expedition")) {
+      if (pluginOn("z-trade-expedition") || pluginOn("z-trade-altars")) {
         const title = adapter?.snapshot().foregroundTitle ?? "";
         if (title === "Path of Exile 2" && scanNeedsPriceRefresh(bookUpdatedAt(prices, "poe2"), new Date(), settings.priceRefreshHours)) {
           lastNotice = "Saved prices are older than the refresh interval. Updating from poe.ninja…";
@@ -619,13 +670,34 @@ async function handleHotkey(): Promise<void> {
       }
       if (!scanSessions.isCurrent(session)) return;
       if (!hotkeyHandlers.length) {
-        lastNotice = pluginOn("z-trade-altars")
-          ? "Z Trade Altars is not implemented yet."
-          : "No scan plugin is enabled. Install or turn on Z Trade Expedition in Options.";
+        lastNotice = "No scan plugin is enabled. Install or turn on Z Trade Expedition or Z Trade Altars in Options.";
         showScanStatus(lastNotice);
         broadcast();
       }
-      for (const handler of hotkeyHandlers) {
+      const title = adapter?.snapshot().foregroundTitle ?? "";
+      if (title === "Path of Exile 2") {
+        const captureStarted = Date.now();
+        const imagePath = scanCapturePath(session);
+        hotkeyCaptureUsed = true;
+        const capture = await captureFocusedWindow(title, imagePath);
+        const captureMs = Date.now() - captureStarted;
+        const classifyStarted = Date.now();
+        const decision = classifyCapture(capture.path);
+        const classifyMs = Date.now() - classifyStarted;
+        activeRoute = decision.kind === "none" ? (source === "altars" ? "altars" : "expedition") : decision.kind;
+        lastDebugReport = [
+          `route: ${decision.kind}`,
+          `reason: ${decision.reason}`,
+          `captureMs: ${captureMs}`,
+          `classifyMs: ${classifyMs}`,
+          `source: ${source}`,
+        ];
+        if (source === "auto" && decision.kind === "none") return;
+        if (decision.kind === "altars" && source === "expedition") activeRoute = "expedition";
+        if ((decision.kind === "expedition" || decision.kind === "logbook") && source === "altars") activeRoute = "altars";
+      }
+      const handlers = handlersForRoute(activeRoute, source);
+      for (const handler of handlers) {
         await handler();
       }
     });
@@ -644,12 +716,21 @@ async function handleHotkey(): Promise<void> {
   }
 }
 
+function handlersForRoute(route: string | null, source: "expedition" | "altars" | "shared" | "auto"): Array<() => void | Promise<void>> {
+  if (route === "altars") return pluginHotkeyHandlers.get("z-trade-altars") ?? [];
+  if (route === "expedition" || route === "logbook") return pluginHotkeyHandlers.get("z-trade-expedition") ?? [];
+  if (source === "altars") return pluginHotkeyHandlers.get("z-trade-altars") ?? hotkeyHandlers;
+  if (source === "expedition") return pluginHotkeyHandlers.get("z-trade-expedition") ?? hotkeyHandlers;
+  return hotkeyHandlers;
+}
+
 function beginScanSession(): number {
   const session = scanSessions.begin();
   scanLive = true;
   scanDismissed = false;
   scanEpoch = session;
   activeCapture = null;
+  ritualPresentCache.clear();
   progressSlots = [];
   return session;
 }
@@ -803,6 +884,16 @@ function scanCapturePath(session: number): string {
   return join(tmpdir(), `exile-tray-scan-${process.pid}-${session}.png`);
 }
 
+function classifyCapture(imagePath: string): RouteDecision {
+  const probePath = `${imagePath}.probe.png`;
+  const source = existsSync(probePath) ? probePath : imagePath;
+  try {
+    return classifyImageBytes(readFileSync(source));
+  } finally {
+    removeCaptureFile(probePath);
+  }
+}
+
 function removeCaptureFile(imagePath: string): void {
   try {
     unlinkSync(imagePath);
@@ -887,6 +978,190 @@ function scanInWorker(imagePath: string, priceLines: PriceLine[], displayCurrenc
       pluginRoot: plugins?.pluginFolder("z-trade-expedition") ?? undefined,
       hostVersion: VERSION,
     });
+  });
+}
+
+function ritualPresentInWorker(imagePath: string, session: number): Promise<boolean> {
+  const cached = ritualPresentCache.get(imagePath);
+  if (cached != null) return Promise.resolve(cached);
+  return ritualWorkerRequest<boolean>(session, {
+    type: "ritual-present",
+    imagePath,
+    appRoot: app.getAppPath(),
+  }, (message) => (message.type === "ritual-present-result" ? Boolean(message.present) : null)).then((present) => {
+    ritualPresentCache.set(imagePath, present);
+    return present;
+  });
+}
+
+function logbookInWorker(imagePath: string, session: number): Promise<LogbookScanResult> {
+  return ritualWorkerRequest<LogbookScanResult>(session, {
+    type: "scan-logbook",
+    imagePath,
+    appRoot: app.getAppPath(),
+    rumours: settings.rumours,
+  }, (message) => (message.type === "scan-result" && message.scan ? message.scan as LogbookScanResult : null));
+}
+
+async function watchGameScreen(): Promise<void> {
+  if (watchBusy || scanLive || process.platform !== "win32" || !windowsHost) return;
+  const title = adapter?.snapshot().foregroundTitle ?? "";
+  if (title !== "Path of Exile 2") {
+    if (watchState.showing) {
+      watchState = nextWatchState(watchState, { kind: "none", atlas: false, elapsedMs: 0, reason: "Game is not focused" }, "");
+      if (!watchState.showing) {
+        overlay?.hide();
+        stopEscapePoll();
+      }
+    }
+    return;
+  }
+  const expeditionAuto = settings.expeditionAutomatic && pluginOn("z-trade-expedition");
+  const altarsAuto = settings.altarsAutomatic && pluginOn("z-trade-altars");
+  if (!expeditionAuto && !altarsAuto) return;
+  watchBusy = true;
+  const started = Date.now();
+  try {
+    const probePath = join(tmpdir(), `exile-tray-probe-${process.pid}.png`);
+    await windowsHost.probe(title, probePath, 640);
+    const image = decodeImage(readFileSync(probePath));
+    removeCaptureFile(probePath);
+    const decision = classifyRaster(image);
+    const atlasThrottled = decision.atlas && decision.kind !== "logbook" && watchState.lastKind !== "logbook" && Date.now() - lastAtlasCheck < 1000;
+    if (atlasThrottled) return;
+    if (decision.atlas) lastAtlasCheck = Date.now();
+    const hash = contentHash(image);
+    const allowed = decision.kind === "altars" ? altarsAuto : decision.kind === "expedition" || decision.kind === "logbook" ? expeditionAuto : true;
+    const next = nextWatchState(watchState, allowed ? decision : { ...decision, kind: "none" }, hash);
+    watchState = next;
+    lastDebugReport = [`watchMs: ${Date.now() - started}`, `route: ${decision.kind}`, `classifyMs: ${decision.elapsedMs}`];
+    if (next.action === "hide") {
+      overlay?.hide();
+      stopEscapePoll();
+      return;
+    }
+    if (next.action === "scan") await handleHotkey("auto");
+  } catch {
+    // A missed probe must not interrupt the tray.
+  } finally {
+    removeCaptureFile(join(tmpdir(), `exile-tray-probe-${process.pid}.png`));
+    watchBusy = false;
+  }
+}
+
+async function handleDebugShot(): Promise<void> {
+  if (!settings.debugShot) return;
+  const title = adapter?.snapshot().foregroundTitle ?? "";
+  if (title !== "Path of Exile 2") return;
+  const session = beginScanSession();
+  hotkeyActive = true;
+  const folder = join(dataDir(), "debugging");
+  mkdirSync(folder, { recursive: true });
+  const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+  const imagePath = join(folder, `state-${stamp}.png`);
+  const reportPath = join(folder, `state-${stamp}.txt`);
+  const timings: string[] = [`Exile Tray ${VERSION}`, `time: ${new Date().toISOString()}`];
+  try {
+    const captureStarted = Date.now();
+    const capture = await captureFocusedWindow(title, imagePath);
+    timings.push(`captureMs: ${Date.now() - captureStarted}`);
+    const classifyStarted = Date.now();
+    const decision: RouteDecision = classifyCapture(capture.path);
+    timings.push(`classifyMs: ${Date.now() - classifyStarted}`, `route: ${decision.kind}`, `reason: ${decision.reason}`);
+    const scanStarted = Date.now();
+    if (decision.kind === "logbook") {
+      const scan = await logbookInWorker(capture.path, session);
+      timings.push(`plugin: z-trade-expedition`, `ocrMs: ${scan.timings.ocrMs}`, `detectMs: ${scan.timings.detectMs}`, `rows: ${scan.rows.map((row) => row.name).join(", ") || "none"}`);
+      if (!scan.found) timings.push(`failed: ${scan.status}`);
+    } else if (decision.kind === "altars") {
+      const scan = await ritualInWorker(capture.path, prices?.poe2?.lines ?? [], settings.displayCurrency, session);
+      timings.push(`plugin: z-trade-altars`, `scanMs: ${scan.elapsedMs}`, `items: ${scan.items.length}`);
+      if (!scan.found) timings.push(`failed: ${scan.status}`);
+    } else {
+      const scan = await scanInWorker(capture.path, prices?.poe2?.lines ?? [], settings.displayCurrency, session);
+      timings.push(`plugin: z-trade-expedition`, `detectMs: ${scan.timings.detectMs}`, `ocrMs: ${scan.timings.rowOcrMs}`, `priceLookupMs: ${scan.timings.matchMs}`, `rows: ${scan.rows.map((row) => row.cleaned).join(" | ") || "none"}`);
+      if (!scan.found) timings.push(`failed: ${scan.status ?? scan.failureStage ?? "panel not found"}`);
+    }
+    timings.push(`scanMs: ${Date.now() - scanStarted}`, `renderMs: 0`, `render: state shot saves the report without drawing the overlay`);
+  } catch (error) {
+    timings.push(`failed: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  writeFileSync(reportPath, `${timings.join("\n")}\n`, "utf8");
+  lastNotice = `Saved a state shot to ${folder}`;
+  if (scanSessions.finish(session)) {
+    scanLive = false;
+    hotkeyActive = false;
+  }
+  broadcast();
+}
+
+function ritualInWorker(imagePath: string, priceLines: PriceLine[], displayCurrency: string, session: number): Promise<RitualScanResult> {
+  return ritualWorkerRequest<RitualScanResult>(session, {
+    type: "scan-ritual",
+    imagePath,
+    prices: priceLines,
+    appRoot: app.getAppPath(),
+    displayCurrency,
+    iconDir: ritualIconDir(),
+  }, (message) => (message.type === "scan-result" && message.scan ? message.scan as RitualScanResult : null));
+}
+
+function ritualWorkerRequest<T>(
+  session: number,
+  payload: Record<string, unknown>,
+  read: (message: { type?: string; requestId?: number; scan?: unknown; present?: boolean; message?: string }) => T | null,
+): Promise<T> {
+  startScanWorker();
+  const child = scanWorker;
+  if (!child) return Promise.reject(new Error("The reward reader could not start."));
+  const requestId = ++scanRequestId;
+  scanJobs += 1;
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      cleanup();
+      reject(new Error("Reading the reward panel timed out."));
+    }, 20000);
+    const fail = (error: Error) => {
+      cleanup();
+      reject(error);
+    };
+    pendingScanRejects.add(fail);
+    const onMessage = (message: { type?: string; requestId?: number; scan?: unknown; present?: boolean; message?: string }) => {
+      if (!workerMessageMatches(message.requestId, requestId)) return;
+      const value = read(message);
+      if (value != null) {
+        cleanup();
+        if (!scanSessions.isCurrent(session)) {
+          reject(new Error("The previous reward scan was abandoned."));
+          return;
+        }
+        resolve(value);
+      } else if (message.type === "scan-error") {
+        cleanup();
+        reject(new Error(message.message || "The reward reader failed."));
+      }
+    };
+    const onExit = () => {
+      cleanup();
+      reject(new Error("The reward reader stopped. The tray and price checkers are unaffected."));
+    };
+    let settled = false;
+    const cleanup = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      pendingScanRejects.delete(fail);
+      child.off("message", onMessage);
+      child.off("exit", onExit);
+      scanJobs = Math.max(0, scanJobs - 1);
+      if (scanJobs === 0 && scanWorkerRestartPending) {
+        scanWorkerRestartPending = false;
+        restartScanWorker();
+      }
+    };
+    child.on("message", onMessage);
+    child.on("exit", onExit);
+    child.send({ ...payload, requestId });
   });
 }
 
@@ -1131,11 +1406,15 @@ function makePluginHost(pluginId: string, setTray: (items: TrayMenuItem[]) => vo
     hotkeys: {
       onScanHotkey(handler) {
         hotkeyHandlers.push(handler);
+        const list = pluginHotkeyHandlers.get(pluginId) ?? [];
+        list.push(handler);
+        pluginHotkeyHandlers.set(pluginId, list);
       },
     },
     capture: {
       async captureFocusedGame() {
         if (!hotkeyActive) throw new Error("A plugin may capture the game only after the hotkey is pressed.");
+        if (hotkeyCaptureUsed && activeCapture) return activeCapture;
         if (hotkeyCaptureUsed) throw new Error("This hotkey press already captured the game window once.");
         const title = adapter?.snapshot().foregroundTitle ?? "";
         if (title !== "Path of Exile" && title !== "Path of Exile 2") {
@@ -1169,7 +1448,12 @@ function makePluginHost(pluginId: string, setTray: (items: TrayMenuItem[]) => vo
       },
       showScan(capture, scan) {
         if (!scanSessionIsCurrent(currentScanSession()) || scanDismissed) return;
-        overlay?.show(capture, scan as ScanResult, settings.overlayTimeoutSeconds);
+        const result = scan as ScanResult;
+        const rumourScan = Boolean(result?.badges?.some((badge) => (badge as { rumour?: boolean }).rumour));
+        const priced = result?.rows && result?.badges && !rumourScan
+          ? applyRecommendation(result, prices?.poe2?.lines ?? [], recommendSettingsFrom(settings))
+          : result;
+        overlay?.show(capture, priced, settings.overlayTimeoutSeconds);
         startEscapePoll();
       },
       showStatus(message) {
@@ -1200,6 +1484,38 @@ function makePluginHost(pluginId: string, setTray: (items: TrayMenuItem[]) => vo
           throw error;
         }
       },
+      async ritualPresent(imagePath) {
+        if (ritualPresentCache.has(imagePath)) return ritualPresentCache.get(imagePath) ?? false;
+        if (!existsSync(imagePath)) return false;
+        return ritualPresentInWorker(imagePath, currentScanSession() ?? scanSessions.id());
+      },
+      route() {
+        return activeRoute;
+      },
+      async runLogbook(imagePath) {
+        const session = currentScanSession() ?? scanSessions.id();
+        const scan = await logbookInWorker(imagePath, session);
+        if (!scanSessions.isCurrent(session)) throw new Error("The previous reward scan was abandoned.");
+        removeCaptureFile(imagePath);
+        return scan;
+      },
+      async runRitual(imagePath, priceLines, _displayCurrency) {
+        const session = currentScanSession() ?? scanSessions.id();
+        try {
+          const scan = await ritualInWorker(imagePath, priceLines as PriceLine[], settings.displayCurrency, session);
+          if (!scanSessions.isCurrent(session)) throw new Error("The previous reward scan was abandoned.");
+          logEvent(`ritual scan ${scan.found ? "found" : "missed"} ${scan.items.length} rewards in ${scan.elapsedMs} ms`);
+          removeCaptureFile(imagePath);
+          return scan;
+        } catch (error) {
+          if (!scanSessions.isCurrent(session)) throw error;
+          saveFailedCapture(dataDir(), imagePath);
+          removeCaptureFile(imagePath);
+          logEvent(`ritual scan failed ${error instanceof Error ? error.message : String(error)}`);
+          showScanStatus(error instanceof Error ? error.message : String(error));
+          throw error;
+        }
+      },
     },
   };
 }
@@ -1222,6 +1538,7 @@ async function startPlugins(): Promise<void> {
   restartScanWorker();
   plugins = new PluginRuntime(pluginsDir(), createBuiltinPlugins(), makePluginHost, state, () => {
     hotkeyHandlers.length = 0;
+    pluginHotkeyHandlers.clear();
   });
   await plugins.reload();
   savePluginState();
@@ -1245,12 +1562,13 @@ async function syncCatalogPlugins(): Promise<void> {
 function registerIpc(): void {
   ipcMain.handle("state:get", () => publicState());
   ipcMain.handle("settings:save", (_event, incoming: Partial<AppSettings>) => {
-    if (incoming.hotkey != null) {
-      const checked = validateHotkey(String(incoming.hotkey));
+    for (const key of ["hotkey", "altarsHotkey", "debugHotkey"] as const) {
+      if (incoming[key] == null) continue;
+      const checked = validateHotkey(String(incoming[key]));
       if (!checked.ok || !checked.hotkey) {
         return { ok: false, error: checked.error || "That hotkey cannot be used.", settings, hotkeyError };
       }
-      incoming = { ...incoming, hotkey: checked.hotkey };
+      incoming = { ...incoming, [key]: checked.hotkey };
     }
     const previousUrl = settings.ninjaBaseUrl;
     const previousLeagues = `${settings.leaguePoe1}|${settings.leaguePoe2}`;
@@ -1258,10 +1576,7 @@ function registerIpc(): void {
     saveSettingsFile();
     locator?.invalidate();
     applyLoginItem();
-    if (registeredHotkey) {
-      globalShortcut.unregister(registeredHotkey);
-      registeredHotkey = null;
-    }
+    unregisterScanHotkeys();
     if (settings.ninjaBaseUrl !== previousUrl) {
       worker?.kill();
       worker = null;
@@ -1329,6 +1644,12 @@ function registerIpc(): void {
   });
   ipcMain.handle("updates:check", async () => {
     await updater?.check(true);
+  });
+  ipcMain.handle("debug:open-folder", async () => {
+    const folder = join(dataDir(), "debugging");
+    mkdirSync(folder, { recursive: true });
+    await shell.openPath(folder);
+    return folder;
   });
   ipcMain.handle("plugins:open-folder", async () => {
     mkdirSync(pluginsDir(), { recursive: true });
@@ -1414,6 +1735,7 @@ if (!gotLock) {
     updater.start();
     scheduleStaleCheck();
     setInterval(tick, 1000);
+    watchTimer = setInterval(() => { void watchGameScreen(); }, 500);
     tick();
   });
 }
@@ -1427,6 +1749,7 @@ app.on("will-quit", () => {
   stopEscapePoll();
   windowsHost?.stop();
   if (staleTimer) clearInterval(staleTimer);
+  if (watchTimer) clearInterval(watchTimer);
   updater?.stop();
 });
 

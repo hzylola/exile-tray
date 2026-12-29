@@ -6,6 +6,9 @@ import { DisplayCurrency, sanitizeDisplayCurrency } from "../core/prices/display
 import { PriceLine } from "../core/prices/types.js";
 import { shouldUsePluginScan } from "../core/plugins/scanLib.js";
 import { createOcrPool, createTesseractEngine, resolveTesseract, warmupOcr } from "../core/recognition/ocr.js";
+import { ritualPanelPresent, scanRitualImage } from "../core/recognition/altars/scan.js";
+import { scanLogbookImage } from "../core/recognition/logbook.js";
+import { RumourEntry } from "../core/rumours.js";
 import { ScanProgress, scanRuneshapeImage } from "../core/recognition/scan.js";
 
 interface ScanMessage {
@@ -17,6 +20,8 @@ interface ScanMessage {
   displayCurrency?: DisplayCurrency;
   pluginRoot?: string;
   hostVersion?: string;
+  iconDir?: string;
+  rumours?: RumourEntry[];
 }
 
 function send(message: unknown): void {
@@ -33,13 +38,32 @@ process.on("message", async (message: ScanMessage) => {
     send({ type: "warm" });
     return;
   }
-  if (message.type !== "scan" || !message.imagePath) return;
+  if ((message.type !== "scan" && message.type !== "scan-ritual" && message.type !== "ritual-present" && message.type !== "scan-logbook") || !message.imagePath) return;
   try {
     if (message.appRoot) process.env.EXILE_APP_ROOT = message.appRoot;
     const location = resolveTesseract(message.appRoot);
     process.env.EXILE_TESSERACT = location.command;
     if (location.tessdataDir) process.env.EXILE_TESSDATA = location.tessdataDir;
     const bytes = await readFile(message.imagePath);
+    if (message.type === "ritual-present") {
+      send({ type: "ritual-present-result", requestId: message.requestId, present: ritualPanelPresent(bytes) });
+      return;
+    }
+    if (message.type === "scan-logbook") {
+      const scan = await scanLogbookImage(bytes, ocr, message.rumours);
+      send({ type: "scan-result", requestId: message.requestId, scan });
+      return;
+    }
+    if (message.type === "scan-ritual") {
+      const scan = await scanRitualImage(bytes, {
+        prices: message.prices ?? [],
+        iconDir: message.iconDir ?? "",
+        displayCurrency: sanitizeDisplayCurrency(message.displayCurrency ?? "ecd"),
+        ocr: null,
+      });
+      send({ type: "scan-result", requestId: message.requestId, scan });
+      return;
+    }
     const scan = withoutQuantityBreakdown(await scanWithPluginOrHost(bytes, message));
     send({ type: "scan-result", requestId: message.requestId, scan });
   } catch (error) {

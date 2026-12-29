@@ -60,6 +60,8 @@ export interface OverlayBadge {
   trend?: "up" | "down" | "flat" | null;
   sizePx?: number | null;
   label?: "no-data" | "not-tradeable" | null;
+  placement?: "bottom" | null;
+  fitWidth?: number | null;
 }
 
 export interface PluginHost {
@@ -107,6 +109,13 @@ export interface PluginHost {
   scan: {
     /** Run the installed Expedition scan code for one captured image. */
     run(imagePath: string, prices: unknown[], displayCurrency: string): Promise<unknown>;
+    /** True when the captured image shows the Ritual Favours window. */
+    ritualPresent(imagePath: string): Promise<boolean>;
+    /** Price the Ritual Favours window in one captured image. */
+    runRitual(imagePath: string, prices: unknown[], displayCurrency: string): Promise<unknown>;
+    /** Router decision for the current capture, when the host has already classified it. */
+    route?(): string | null;
+    runLogbook?(imagePath: string): Promise<unknown>;
   };
 }
 

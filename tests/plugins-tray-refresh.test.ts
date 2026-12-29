@@ -30,7 +30,7 @@ const fixture = JSON.parse(readFileSync(join(__dirname, "fixtures/runeshape/poe2
 };
 
 describe("plugin state", () => {
-  it("keeps the checker wrappers built in and leaves Altars unimplemented", () => {
+  it("keeps the checker wrappers built in and enables Altars on its own", () => {
     expect(BUILTIN_MANIFESTS.map((plugin) => plugin.id)).toEqual([
       "awakened-poe-trade",
       "exiled-exchange-2",
@@ -39,7 +39,10 @@ describe("plugin state", () => {
       "z-trade-expedition",
       "z-trade-altars",
     ]);
-    expect(statusFor(CATALOG_MANIFESTS[1], emptyPluginState(), null)).toBe("not-implemented");
+    expect(statusFor(CATALOG_MANIFESTS[1], emptyPluginState(), null)).toBe("enabled");
+    const altarsOff = setPluginChoice(emptyPluginState(), "z-trade-altars", { enabled: false });
+    expect(statusFor(CATALOG_MANIFESTS[1], altarsOff, null)).toBe("disabled");
+    expect(isPluginActive(CATALOG_MANIFESTS[0], altarsOff)).toBe(true);
   });
 
   it("can disable or remove one plugin without changing another", () => {
@@ -178,7 +181,7 @@ describe("tray menu", () => {
     expect(awakened[4]).toBe("Quit");
     expect(menu[0].submenu?.[3].enabled).toBe(true);
     expect(menu[0].submenu?.[4].enabled).toBe(true);
-    expect(menu[2].submenu?.[1].label).toMatch(/not implemented/);
+    expect(menu[2].submenu?.[1].label).toBe("Altars (Beta)");
   });
 
   it("hides a removed checker from the tray and leaves the other one", () => {

@@ -1,6 +1,8 @@
 import { DEFAULT_HOTKEY, hotkeyFromStroke } from "./hotkey.js";
 import { draftFromSettings, draftsEqual, nextOptionsView } from "./optionsDraft.js";
 import { formatDisplay, ratesFromLines } from "./prices/displayCurrency.js";
+import { DEFAULT_RUMOURS, mergeRumourEdits } from "./rumours.js";
+import { defaultRecommendSettings, insertRecommendRule } from "./recommend.js";
 
 const api = window.exileTray;
 let state = null;
@@ -13,6 +15,11 @@ let optionsError = "";
 let hotkeyMessage = "";
 let hotkeyStatusError = "";
 let hotkeyRecording = false;
+let hotkeyTarget = "hotkey";
+let optionsPane = "expedition";
+let addItemOpen = false;
+let addItemQuery = "";
+let rumourEditorOpen = false;
 let statusRenderKey = "";
 let pluginRenderKey = "";
 let priceRenderKey = "";
@@ -319,20 +326,48 @@ function markOptionsDirty() {
 }
 
 function readOptionsForm() {
-  const value = (id) => document.getElementById(id)?.value ?? "";
-  return {
-    checkerPathPoe1: value("path-poe1"),
-    checkerPathPoe2: value("path-poe2"),
-    startWithWindows: Boolean(document.getElementById("start-windows")?.checked),
-    hotkey: optionsView.draft?.hotkey || state?.settings?.hotkey || DEFAULT_HOTKEY,
-    ninjaBaseUrl: value("ninja-url"),
-    contact: value("contact"),
-    priceRefreshHours: value("refresh-hours"),
-    overlayTimeoutSeconds: value("overlay-timeout"),
-    leaguePoe1: value("league-poe1"),
-    leaguePoe2: value("league-poe2"),
-    displayCurrency: value("display-currency") || "ecd",
+  const base = currentOptionsDraft();
+  const value = (id, fallback) => document.getElementById(id)?.value ?? fallback;
+  const checked = (id, fallback) => {
+    const field = document.getElementById(id);
+    return field ? Boolean(field.checked) : fallback;
   };
+  return {
+    ...base,
+    checkerPathPoe1: value("path-poe1", base.checkerPathPoe1),
+    checkerPathPoe2: value("path-poe2", base.checkerPathPoe2),
+    startWithWindows: checked("start-windows", base.startWithWindows),
+    hotkey: base.hotkey || state?.settings?.hotkey || DEFAULT_HOTKEY,
+    altarsHotkey: base.altarsHotkey || "Ctrl+Shift+R",
+    debugHotkey: base.debugHotkey || "Alt+W",
+    debugShot: checked("debug-shot", base.debugShot),
+    expeditionAutomatic: checked("expedition-auto", base.expeditionAutomatic),
+    altarsAutomatic: checked("altars-auto", base.altarsAutomatic),
+    ninjaBaseUrl: value("ninja-url", base.ninjaBaseUrl),
+    contact: value("contact", base.contact),
+    priceRefreshHours: value("refresh-hours", base.priceRefreshHours),
+    overlayTimeoutSeconds: value("overlay-timeout", base.overlayTimeoutSeconds),
+    leaguePoe1: value("league-poe1", base.leaguePoe1),
+    leaguePoe2: value("league-poe2", base.leaguePoe2),
+    displayCurrency: value("display-currency", base.displayCurrency) || "ecd",
+    gambleThresholdChaos: value("gamble-threshold", base.gambleThresholdChaos),
+    gamblesNeverBeatGuaranteed: checked("gambles-never", base.gamblesNeverBeatGuaranteed),
+    recommendRules: base.recommendRules,
+    gambleOrder: base.gambleOrder,
+    rumours: readRumourTable(base.rumours),
+  };
+}
+
+function readRumourTable(fallback) {
+  const rows = [...document.querySelectorAll("[data-rumour-id]")];
+  if (!rows.length) return fallback;
+  const edits = rows.map((row) => ({
+    id: row.dataset.rumourId,
+    name: row.querySelector("[data-rumour-name]")?.value ?? "",
+    description: row.querySelector("[data-rumour-desc]")?.value ?? "",
+    rank: row.querySelector("[data-rumour-rank]")?.value ?? "B",
+  }));
+  return mergeRumourEdits(fallback || [], edits);
 }
 
 function renderPluginList() {
@@ -385,70 +420,201 @@ function renderOptions(force = false) {
   const draft = optionsView.draft || draftFromSettings(settings);
   optionsView.mounted = true;
   root.innerHTML = `
-    <div class="card" id="hotkey-card">
-      <strong>Hotkey</strong>
-      <label for="hotkey-recorder">Scan hotkey</label>
+    <div class="options-tabs">
+      ${optionsTab("general", "General")}
+      ${optionsTab("apt", "Awakened PoE Trade")}
+      ${optionsTab("ee2", "Exiled Exchange 2")}
+      ${optionsTab("expedition", "Z Trade Expedition")}
+      ${optionsTab("altars", "Z Trade Altars (Beta)")}
+      ${optionsTab("plugins", "Plugins")}
+    </div>
+    <div id="hotkey-card">${optionsPaneHtml(draft)}</div>
+    <div class="row"><button class="primary" id="save-settings">Save options</button><button type="button" id="cancel-settings">Cancel</button><span id="save-status" class="${optionsError ? "bad" : "good"}">${escapeHtml(optionsError || optionsMessage)}</span></div>
+  `;
+  renderPluginList();
+  bindOptionsPane(root);
+}
+
+function optionsTab(id, label) {
+  return `<button type="button" data-options-pane="${id}" class="${optionsPane === id ? "active" : ""}">${label}</button>`;
+}
+
+function optionsPaneHtml(draft) {
+  if (optionsPane === "general") {
+    return `
+      <div class="card">
+        <strong>General</strong>
+        <label for="league-poe1">Path of Exile league</label>
+        <select id="league-poe1">${leagueOptions("poe1", draft.leaguePoe1)}</select>
+        <label for="league-poe2">Path of Exile 2 league</label>
+        <select id="league-poe2">${leagueOptions("poe2", draft.leaguePoe2)}</select>
+        <label for="display-currency">Currency used to display prices</label>
+        <div class="row">
+          <select id="display-currency">
+            <option value="ecd" ${draft.displayCurrency === "ecd" ? "selected" : ""}>Exalted + Chaos + Divine</option>
+            <option value="cd" ${draft.displayCurrency === "cd" ? "selected" : ""}>Chaos + Divine</option>
+            <option value="auto" ${draft.displayCurrency === "auto" ? "selected" : ""}>Auto</option>
+            <option value="divine" ${draft.displayCurrency === "divine" ? "selected" : ""}>Divine</option>
+            <option value="exalted" ${draft.displayCurrency === "exalted" ? "selected" : ""}>Exalted</option>
+            <option value="chaos" ${draft.displayCurrency === "chaos" ? "selected" : ""}>Chaos</option>
+          </select>
+          <span id="currency-status" class="good">${escapeHtml(currencyMessage)}</span>
+        </div>
+        <label for="refresh-hours">Refresh prices after (hours)</label>
+        <input id="refresh-hours" type="text" value="${escapeAttr(draft.priceRefreshHours)}" />
+        <label for="ninja-url">poe.ninja address</label>
+        <input id="ninja-url" type="text" value="${escapeAttr(draft.ninjaBaseUrl)}" />
+        <label for="contact">Contact name or email for poe.ninja</label>
+        <input id="contact" type="text" value="${escapeAttr(draft.contact)}" />
+        <label><input id="start-windows" type="checkbox" ${draft.startWithWindows ? "checked" : ""} /> Start with Windows</label>
+        <label for="overlay-timeout">Seconds to keep reward prices on screen</label>
+        <input id="overlay-timeout" type="text" value="${escapeAttr(draft.overlayTimeoutSeconds)}" />
+        <label class="switch"><input id="debug-shot" type="checkbox" ${draft.debugShot ? "checked" : ""} /> Save a state shot when the debug hotkey is pressed</label>
+        <label>Debug hotkey</label>
+        <div class="row">
+          <button type="button" id="debug-hotkey-recorder" class="hotkey-recorder">${escapeHtml(hotkeyRecording && hotkeyTarget === "debugHotkey" ? "Press a key…" : draft.debugHotkey)}</button>
+          <button type="button" id="debug-hotkey-reset">Reset to default</button>
+          <button type="button" id="open-debug">Open debugging folder</button>
+        </div>
+        <p class="muted">State shots are off by default. Each press saves a screenshot and a text report under the Exile Tray debugging folder. Nothing is sent to the game.</p>
+      </div>`;
+  }
+  if (optionsPane === "apt") {
+    return `<div class="card"><strong>Awakened PoE Trade</strong><p>Settings for Awakened PoE Trade are managed inside the app. Open it from the tray menu.</p>
+      <label>Awakened PoE Trade program</label>
+      <div class="row"><input id="path-poe1" type="text" value="${escapeAttr(draft.checkerPathPoe1)}" /><button data-browse="poe1">Browse</button></div></div>`;
+  }
+  if (optionsPane === "ee2") {
+    return `<div class="card"><strong>Exiled Exchange 2</strong><p>Settings for Exiled Exchange 2 are managed inside the app. Open it from the tray menu.</p>
+      <label>Exiled Exchange 2 program</label>
+      <div class="row"><input id="path-poe2" type="text" value="${escapeAttr(draft.checkerPathPoe2)}" /><button data-browse="poe2">Browse</button></div></div>`;
+  }
+  if (optionsPane === "altars") {
+    return `<div class="card"><strong>Z Trade Altars (Beta)</strong>
+      <p class="muted">Beta. Reads the Ritual Favours window and shows cached prices. It can be turned off without changing Expedition.</p>
+      <label>Scan hotkey</label>
       <div class="row">
-        <button type="button" id="hotkey-recorder" class="hotkey-recorder">${escapeHtml(hotkeyRecording ? "Press a key…" : draft.hotkey)}</button>
-        <button type="button" id="hotkey-reset">Reset to default</button>
-        <button type="button" class="primary" id="save-hotkey">Save hotkey</button>
+        <button type="button" id="altars-hotkey-recorder" class="hotkey-recorder">${escapeHtml(hotkeyRecording && hotkeyTarget === "altarsHotkey" ? "Press a key…" : draft.altarsHotkey)}</button>
+        <button type="button" id="altars-hotkey-reset">Reset to default</button>
       </div>
-      <p class="muted">Click the hotkey, then press the key or combination you want. Ctrl, Shift, and Alt combinations work, and so do F1–F24 and numpad keys. A letter or number alone is rejected because it would block typing. Escape cancels recording. The key is read from the physical key, so a Hebrew layout still records the same key. Default is Ctrl+Shift+Q. Ctrl+Q is a Path of Exile 2 skill key. The hotkey is active only while a game window is focused.</p>
+      <label class="switch"><input id="altars-auto" type="checkbox" ${draft.altarsAutomatic ? "checked" : ""} /> Automatic mode</label>
+      <p class="muted">Automatic mode watches only while Path of Exile 2 is focused. The hotkey still works. Plugins may share one key; the screen router then sends the capture to the matching plugin.</p>
       <p id="hotkey-status" class="${hotkeyStatusError ? "bad" : "good"}">${escapeHtml(hotkeyStatusError || hotkeyMessage || state.hotkeyError || "")}</p>
-    </div>
-    <div class="card">
-      <strong>Prices</strong>
-      <label for="league-poe1">Path of Exile league</label>
-      <select id="league-poe1">${leagueOptions("poe1", draft.leaguePoe1)}</select>
-      <label for="league-poe2">Path of Exile 2 league</label>
-      <select id="league-poe2">${leagueOptions("poe2", draft.leaguePoe2)}</select>
-      <label for="display-currency">Currency used to display prices</label>
-      <div class="row">
-        <select id="display-currency">
-          <option value="ecd" ${draft.displayCurrency === "ecd" ? "selected" : ""}>Exalted + Chaos + Divine</option>
-          <option value="cd" ${draft.displayCurrency === "cd" ? "selected" : ""}>Chaos + Divine</option>
-          <option value="auto" ${draft.displayCurrency === "auto" ? "selected" : ""}>Auto</option>
-          <option value="divine" ${draft.displayCurrency === "divine" ? "selected" : ""}>Divine</option>
-          <option value="exalted" ${draft.displayCurrency === "exalted" ? "selected" : ""}>Exalted</option>
-          <option value="chaos" ${draft.displayCurrency === "chaos" ? "selected" : ""}>Chaos</option>
-        </select>
-        <span id="currency-status" class="good">${escapeHtml(currencyMessage)}</span>
-      </div>
-      <label for="refresh-hours">Hours before a scan may download prices again</label>
-      <input id="refresh-hours" type="text" value="${escapeAttr(draft.priceRefreshHours)}" />
-      <p class="muted">Exile Tray updates poe.ninja when it starts. A scan uses the saved prices, and downloads again only when that copy is older than this interval. If a download fails, the saved prices stay in use. The interval can be from 1 to 168 hours.</p>
-      <label for="ninja-url">poe.ninja address</label>
-      <input id="ninja-url" type="text" value="${escapeAttr(draft.ninjaBaseUrl)}" />
-      <label for="contact">Contact name or email for poe.ninja</label>
-      <input id="contact" type="text" value="${escapeAttr(draft.contact)}" />
-    </div>
-    <div class="card">
-      <strong>Plugins</strong>
+    </div>`;
+  }
+  if (optionsPane === "plugins") {
+    return `<div class="card"><strong>Plugins</strong>
       <p class="muted">Each plugin can be turned off or removed without changing the others. Removing Awakened PoE Trade or Exiled Exchange 2 only stops Exile Tray from managing that official app. It does not uninstall it.</p>
       <div id="plugin-list"></div>
       <div class="row"><button id="open-plugins">Open plugins folder</button></div>
-      <p class="muted">User plugins are loaded from ${escapeHtml(state.pluginsDir || "the plugins folder")}. Z Trade plugins can also be installed and updated from the Exile Tray catalog. See PLUGINS.md for the plugin format.</p>
+      <p class="muted">User plugins are loaded from ${escapeHtml(state.pluginsDir || "the plugins folder")}.</p>
       <p class="muted" id="catalog-note">${state.catalogError ? `Plugin catalog: ${escapeHtml(state.catalogError)}. Installed plugins are still used.` : ""}</p>
       <div class="row"><button id="check-updates">Check for updates</button></div>
+    </div>`;
+  }
+  return expeditionPaneHtml(draft);
+}
+
+function expeditionPaneHtml(draft) {
+  const rules = draft.recommendRules || defaultRecommendSettings().rules;
+  const rumours = rumourEditorOpen ? (draft.rumours || DEFAULT_RUMOURS) : (draft.rumours || DEFAULT_RUMOURS).slice(0, 4);
+  return `
+    <div class="card">
+      <strong>Scan hotkey</strong>
+      <div class="row">
+        <button type="button" id="hotkey-recorder" class="hotkey-recorder">${escapeHtml(hotkeyRecording && hotkeyTarget === "hotkey" ? "Press a key…" : draft.hotkey)}</button>
+        <button type="button" id="hotkey-reset">Reset to default</button>
+        <span class="muted">Click to record a new key</span>
+      </div>
+      <label class="switch"><input id="expedition-auto" type="checkbox" ${draft.expeditionAutomatic ? "checked" : ""} /> Automatic mode</label>
+      <p class="muted">Default hotkey is Ctrl+Shift+Q. The hotkey is active only while a game window is focused. Automatic mode is on by default and still uses the same one-capture scan.</p>
+      <p id="hotkey-status" class="${hotkeyStatusError ? "bad" : "good"}">${escapeHtml(hotkeyStatusError || hotkeyMessage || state.hotkeyError || "")}</p>
     </div>
     <div class="card">
-      <strong>Checkers and overlay</strong>
-      <label>Awakened PoE Trade program</label>
-      <div class="row"><input id="path-poe1" type="text" value="${escapeAttr(draft.checkerPathPoe1)}" /><button data-browse="poe1">Browse</button></div>
-      <label>Exiled Exchange 2 program</label>
-      <div class="row"><input id="path-poe2" type="text" value="${escapeAttr(draft.checkerPathPoe2)}" /><button data-browse="poe2">Browse</button></div>
-      <label><input id="start-windows" type="checkbox" ${draft.startWithWindows ? "checked" : ""} /> Start with Windows</label>
-      <label for="overlay-timeout">Seconds to keep reward prices on screen</label>
-      <input id="overlay-timeout" type="text" value="${escapeAttr(draft.overlayTimeoutSeconds)}" />
-      <p class="muted">The hotkey reads the Runeshape Combinations panel once. A click in the game, Escape, the same hotkey, or this timer hides the prices.</p>
-      <div class="row"><button class="primary" id="save-settings">Save options</button><span id="save-status" class="${optionsError ? "bad" : "good"}">${escapeHtml(optionsError || optionsMessage)}</span></div>
+      <div class="row"><strong>Recommendation</strong><span class="muted">The highest matching row wins. Drag or use the arrows to change priority.</span><button type="button" id="reset-recommend">Reset to defaults</button></div>
+      <table class="recommend-table"><thead><tr><th></th><th>Reward</th><th>Estimated value</th><th></th></tr></thead><tbody>
+        ${rules.map((rule, index) => `<tr draggable="true" data-rule-id="${escapeAttr(rule.id)}">
+          <td class="drag-handle">⋮⋮</td>
+          <td>${escapeHtml(rule.name)}${rule.kind === "value" ? " · by estimated value" : ""}</td>
+          <td>${rule.kind === "guaranteed-rest" ? "poe.ninja price" : rule.estimatedChaos != null ? `${escapeHtml(String(rule.estimatedChaos))} chaos` : "By position"}</td>
+          <td class="row">
+            <button type="button" data-rule-up="${index}">↑</button>
+            <button type="button" data-rule-down="${index}">↓</button>
+            ${rule.kind === "guaranteed-rest" ? "" : `<button type="button" data-rule-remove="${index}">×</button>`}
+          </td>
+        </tr>`).join("")}
+      </tbody></table>
+      <div class="row"><button type="button" id="add-item">+ Add item</button></div>
+      <p class="muted">An estimated value places the item automatically by its value. Leave Estimated value empty to use the row's position.</p>
+      ${addItemOpen ? addItemHtml(rules) : ""}
     </div>
-  `;
-  renderPluginList();
+    <div class="card">
+      <strong>Gamble-only order</strong>
+      <p class="muted">Used when the screen only offers gambles.</p>
+      <table class="recommend-table"><tbody>
+        ${(draft.gambleOrder || []).map((entry, index) => `<tr>
+          <td>${index + 1}</td><td>${escapeHtml(entry.name)}</td>
+          <td class="row"><button type="button" data-gamble-up="${index}">↑</button><button type="button" data-gamble-down="${index}">↓</button></td>
+        </tr>`).join("")}
+      </tbody></table>
+      <label for="gamble-threshold">5x Random Currency wins when all guaranteed rows are below</label>
+      <div class="row"><input id="gamble-threshold" type="text" value="${escapeAttr(draft.gambleThresholdChaos)}" /><span>chaos</span></div>
+      <label class="switch"><input id="gambles-never" type="checkbox" ${draft.gamblesNeverBeatGuaranteed ? "checked" : ""} /> Gambles never beat guaranteed rows</label>
+    </div>
+    <div class="card">
+      <div class="row"><strong>Logbook rumours</strong><span class="muted">Information only · Ranks: ConquestCapped</span></div>
+      <table class="rumour-table"><thead><tr><th>Rumour</th><th>Description</th><th>Rank</th></tr></thead><tbody>
+        ${rumours.map((entry) => `<tr data-rumour-id="${escapeAttr(entry.id)}">
+          <td><input data-rumour-name type="text" value="${escapeAttr(entry.name)}" /></td>
+          <td><input data-rumour-desc type="text" value="${escapeAttr(entry.description)}" /></td>
+          <td><select data-rumour-rank>${["S", "A", "B", "C", "D"].map((rank) => `<option ${rank === entry.rank ? "selected" : ""}>${rank}</option>`).join("")}</select></td>
+        </tr>`).join("")}
+      </tbody></table>
+      <button type="button" id="edit-rumours">${rumourEditorOpen ? "Show fewer rumours" : "Edit Logbook rumours…"}</button>
+    </div>`;
+}
+
+function addItemHtml(rules) {
+  const lines = state?.prices?.poe2?.lines || [];
+  const query = addItemQuery.trim().toLowerCase();
+  const matches = lines.filter((line) => !query || String(line.name).toLowerCase().includes(query)).slice(0, 8);
+  const positions = [];
+  for (let i = 0; i < rules.length; i++) {
+    const before = rules[i];
+    const after = rules[i - 1];
+    if (i === 0) positions.push(`<option value="">Place before ${escapeHtml(before.name)}</option>`);
+    else positions.push(`<option value="${escapeAttr(after.id)}">Position between ${escapeHtml(after.name)} and ${escapeHtml(before.name)}</option>`);
+  }
+  return `<div class="add-panel" id="add-panel">
+    <label for="add-query">From downloaded poe.ninja data</label>
+    <input id="add-query" type="text" value="${escapeAttr(addItemQuery)}" />
+    <div>${matches.map((line) => `<button type="button" data-pick-item="${escapeAttr(line.name)}">${escapeHtml(line.name)} · ${line.chaosValue == null ? "no price" : `${line.chaosValue} chaos`}</button>`).join("") || "<p class='muted'>No matching downloaded price.</p>"}</div>
+    <label><input type="radio" name="add-mode" value="between" checked /> Choose position</label>
+    <label><input type="radio" name="add-mode" value="value" /> Place by estimated value</label>
+    <label for="add-position">Position</label>
+    <select id="add-position">${positions.join("")}</select>
+    <div class="row"><button type="button" id="add-cancel">Cancel</button><button type="button" class="primary" id="add-confirm">Add</button></div>
+  </div>`;
+}
+
+function bindOptionsPane(root) {
+  root.querySelectorAll("[data-options-pane]").forEach((button) => {
+    button.addEventListener("click", () => {
+      optionsView = { dirty: optionsView.dirty, mounted: true, draft: readOptionsForm() };
+      optionsPane = button.dataset.optionsPane;
+      renderOptions(true);
+    });
+  });
   root.querySelectorAll("input, select").forEach((field) => {
     if (field.id === "display-currency") {
-      field.addEventListener("change", () => {
-        void saveDisplayCurrency();
+      field.addEventListener("change", () => { void saveDisplayCurrency(); });
+      return;
+    }
+    if (field.id === "add-query") {
+      field.addEventListener("input", () => {
+        addItemQuery = field.value;
+        optionsView = { dirty: true, mounted: true, draft: readOptionsForm() };
+        renderOptions(true);
       });
       return;
     }
@@ -463,18 +629,62 @@ function renderOptions(force = false) {
       markOptionsDirty();
     });
   });
-  root.querySelector("#hotkey-recorder").addEventListener("click", () => startHotkeyRecording());
-  root.querySelector("#hotkey-reset").addEventListener("click", () => {
-    void applyHotkey(DEFAULT_HOTKEY);
+  root.querySelector("#hotkey-recorder")?.addEventListener("click", () => startHotkeyRecording("hotkey"));
+  root.querySelector("#hotkey-reset")?.addEventListener("click", () => { void applyHotkey(DEFAULT_HOTKEY, "hotkey"); });
+  root.querySelector("#altars-hotkey-recorder")?.addEventListener("click", () => startHotkeyRecording("altarsHotkey"));
+  root.querySelector("#altars-hotkey-reset")?.addEventListener("click", () => { void applyHotkey("Ctrl+Shift+R", "altarsHotkey"); });
+  root.querySelector("#debug-hotkey-recorder")?.addEventListener("click", () => startHotkeyRecording("debugHotkey"));
+  root.querySelector("#debug-hotkey-reset")?.addEventListener("click", () => { void applyHotkey("Alt+W", "debugHotkey"); });
+  root.querySelector("#save-settings")?.addEventListener("click", () => { void saveOptions(); });
+  root.querySelector("#cancel-settings")?.addEventListener("click", () => {
+    optionsView = { dirty: false, mounted: true, draft: draftFromSettings(state.settings) };
+    optionsMessage = "";
+    optionsError = "";
+    renderOptions(true);
   });
-  root.querySelector("#save-hotkey").addEventListener("click", () => {
-    void applyHotkey(currentOptionsDraft().hotkey);
+  root.querySelector("#open-plugins")?.addEventListener("click", () => api.openPluginsFolder());
+  root.querySelector("#check-updates")?.addEventListener("click", () => api.checkForUpdates());
+  root.querySelector("#open-debug")?.addEventListener("click", () => api.openDebuggingFolder());
+  root.querySelector("#reset-recommend")?.addEventListener("click", () => {
+    const defaults = defaultRecommendSettings();
+    const draft = readOptionsForm();
+    draft.recommendRules = defaults.rules;
+    draft.gambleOrder = defaults.gambleOrder;
+    draft.gambleThresholdChaos = String(defaults.gambleThresholdChaos);
+    draft.gamblesNeverBeatGuaranteed = true;
+    optionsView = { dirty: true, mounted: true, draft };
+    renderOptions(true);
   });
-  root.querySelector("#save-settings").addEventListener("click", () => {
-    void saveOptions();
+  root.querySelector("#add-item")?.addEventListener("click", () => {
+    addItemOpen = true;
+    renderOptions(true);
   });
-  root.querySelector("#open-plugins").addEventListener("click", () => api.openPluginsFolder());
-  root.querySelector("#check-updates").addEventListener("click", () => api.checkForUpdates());
+  root.querySelector("#add-cancel")?.addEventListener("click", () => {
+    addItemOpen = false;
+    renderOptions(true);
+  });
+  root.querySelector("#edit-rumours")?.addEventListener("click", () => {
+    optionsView = { dirty: optionsView.dirty, mounted: true, draft: readOptionsForm() };
+    rumourEditorOpen = !rumourEditorOpen;
+    renderOptions(true);
+  });
+  let picked = "";
+  root.querySelectorAll("[data-pick-item]").forEach((button) => {
+    button.addEventListener("click", () => { picked = button.dataset.pickItem; });
+  });
+  root.querySelector("#add-confirm")?.addEventListener("click", () => {
+    if (!picked) return;
+    const draft = readOptionsForm();
+    const mode = root.querySelector("input[name='add-mode']:checked")?.value || "between";
+    const line = (state?.prices?.poe2?.lines || []).find((item) => item.name === picked);
+    const rule = { id: `added-${Date.now()}`, name: picked, kind: mode === "value" ? "value" : "fixed", estimatedChaos: line?.chaosValue ?? null };
+    const afterId = document.getElementById("add-position")?.value || null;
+    draft.recommendRules = insertRecommendRule(draft.recommendRules, rule, mode === "value" ? { mode: "value" } : { mode: "between", afterId });
+    addItemOpen = false;
+    optionsView = { dirty: true, mounted: true, draft };
+    renderOptions(true);
+  });
+  bindRuleButtons(root);
 }
 
 function bindPluginButtons(root) {
@@ -521,10 +731,79 @@ function syncOptionsForm(draft) {
   setFieldValue("league-poe1", draft.leaguePoe1);
   setFieldValue("league-poe2", draft.leaguePoe2);
   setFieldValue("display-currency", draft.displayCurrency);
+  setFieldValue("gamble-threshold", draft.gambleThresholdChaos);
   const start = document.getElementById("start-windows");
   if (start && document.activeElement !== start) start.checked = Boolean(draft.startWithWindows);
   const recorder = document.getElementById("hotkey-recorder");
   if (recorder && !hotkeyRecording) recorder.textContent = draft.hotkey;
+}
+
+function bindRuleButtons(root) {
+  const move = (list, index, delta) => {
+    const next = index + delta;
+    if (next < 0 || next >= list.length) return list;
+    const copy = list.map((item) => ({ ...item }));
+    const [row] = copy.splice(index, 1);
+    copy.splice(next, 0, row);
+    return copy;
+  };
+  root.querySelectorAll("[data-rule-up]").forEach((button) => {
+    button.addEventListener("click", () => {
+      const draft = readOptionsForm();
+      draft.recommendRules = move(draft.recommendRules, Number(button.dataset.ruleUp), -1);
+      optionsView = { dirty: true, mounted: true, draft };
+      renderOptions(true);
+    });
+  });
+  root.querySelectorAll("[data-rule-down]").forEach((button) => {
+    button.addEventListener("click", () => {
+      const draft = readOptionsForm();
+      draft.recommendRules = move(draft.recommendRules, Number(button.dataset.ruleDown), 1);
+      optionsView = { dirty: true, mounted: true, draft };
+      renderOptions(true);
+    });
+  });
+  root.querySelectorAll("[data-rule-remove]").forEach((button) => {
+    button.addEventListener("click", () => {
+      const draft = readOptionsForm();
+      draft.recommendRules = draft.recommendRules.filter((_, index) => index !== Number(button.dataset.ruleRemove));
+      optionsView = { dirty: true, mounted: true, draft };
+      renderOptions(true);
+    });
+  });
+  root.querySelectorAll("[data-gamble-up]").forEach((button) => {
+    button.addEventListener("click", () => {
+      const draft = readOptionsForm();
+      draft.gambleOrder = move(draft.gambleOrder, Number(button.dataset.gambleUp), -1);
+      optionsView = { dirty: true, mounted: true, draft };
+      renderOptions(true);
+    });
+  });
+  root.querySelectorAll("[data-gamble-down]").forEach((button) => {
+    button.addEventListener("click", () => {
+      const draft = readOptionsForm();
+      draft.gambleOrder = move(draft.gambleOrder, Number(button.dataset.gambleDown), 1);
+      optionsView = { dirty: true, mounted: true, draft };
+      renderOptions(true);
+    });
+  });
+  let dragId = "";
+  root.querySelectorAll("[data-rule-id]").forEach((row) => {
+    row.addEventListener("dragstart", () => { dragId = row.dataset.ruleId; });
+    row.addEventListener("dragover", (event) => event.preventDefault());
+    row.addEventListener("drop", () => {
+      const draft = readOptionsForm();
+      const from = draft.recommendRules.findIndex((rule) => rule.id === dragId);
+      const to = draft.recommendRules.findIndex((rule) => rule.id === row.dataset.ruleId);
+      if (from < 0 || to < 0 || from === to) return;
+      const copy = draft.recommendRules.map((rule) => ({ ...rule }));
+      const [moved] = copy.splice(from, 1);
+      copy.splice(to, 0, moved);
+      draft.recommendRules = copy;
+      optionsView = { dirty: true, mounted: true, draft };
+      renderOptions(true);
+    });
+  });
 }
 
 function setFieldValue(id, value) {
@@ -542,11 +821,12 @@ function refreshHotkeyStatus() {
   status.textContent = text;
 }
 
-function startHotkeyRecording() {
+function startHotkeyRecording(target = "hotkey") {
+  hotkeyTarget = target;
   hotkeyRecording = true;
   hotkeyStatusError = "";
   hotkeyMessage = "Press the new hotkey. Escape cancels.";
-  const button = document.getElementById("hotkey-recorder");
+  const button = document.getElementById(hotkeyTarget === "altarsHotkey" ? "altars-hotkey-recorder" : hotkeyTarget === "debugHotkey" ? "debug-hotkey-recorder" : "hotkey-recorder");
   if (button) button.textContent = "Press a key…";
   const status = document.getElementById("hotkey-status");
   if (status) {
@@ -557,23 +837,22 @@ function startHotkeyRecording() {
 
 function stopHotkeyRecording() {
   hotkeyRecording = false;
-  const button = document.getElementById("hotkey-recorder");
-  if (button) button.textContent = currentOptionsDraft().hotkey;
+  const draft = currentOptionsDraft();
+  const button = document.getElementById(hotkeyTarget === "altarsHotkey" ? "altars-hotkey-recorder" : hotkeyTarget === "debugHotkey" ? "debug-hotkey-recorder" : "hotkey-recorder");
+  if (button) button.textContent = draft[hotkeyTarget] || draft.hotkey;
 }
 
-async function applyHotkey(hotkey) {
-  const result = await api.saveSettings({ hotkey });
+async function applyHotkey(hotkey, target = hotkeyTarget) {
+  const result = await api.saveSettings({ [target]: hotkey });
   if (!result?.ok) {
     hotkeyStatusError = result?.error || "The hotkey could not be saved.";
     hotkeyMessage = "";
     renderOptions(true);
     return;
   }
-  optionsView = { dirty: optionsView.dirty, mounted: true, draft: { ...currentOptionsDraft(), hotkey: result.settings.hotkey } };
   const saved = draftFromSettings(result.settings);
-  const draft = readOptionsForm();
-  draft.hotkey = result.settings.hotkey;
-  optionsView = { dirty: !draftsEqual({ ...draft, hotkey: result.settings.hotkey }, saved), mounted: true, draft };
+  const draft = { ...readOptionsForm(), [target]: result.settings[target] };
+  optionsView = { dirty: !draftsEqual(draft, saved), mounted: true, draft };
   hotkeyStatusError = result.hotkeyError || "";
   hotkeyMessage = hotkeyStatusError ? "" : "Saved";
   renderOptions(true);
@@ -611,6 +890,16 @@ async function saveOptions() {
     checkerPathPoe2: draft.checkerPathPoe2,
     startWithWindows: draft.startWithWindows,
     hotkey: draft.hotkey,
+    altarsHotkey: draft.altarsHotkey,
+    debugHotkey: draft.debugHotkey,
+    debugShot: draft.debugShot,
+    expeditionAutomatic: draft.expeditionAutomatic,
+    altarsAutomatic: draft.altarsAutomatic,
+    recommendRules: draft.recommendRules,
+    gambleOrder: draft.gambleOrder,
+    gambleThresholdChaos: Number(draft.gambleThresholdChaos),
+    gamblesNeverBeatGuaranteed: draft.gamblesNeverBeatGuaranteed,
+    rumours: draft.rumours,
     ninjaBaseUrl: draft.ninjaBaseUrl,
     contact: draft.contact,
     priceRefreshHours: Number(draft.priceRefreshHours),
@@ -647,7 +936,7 @@ function renderLater() {
   root.innerHTML = `
     <div class="card">
       <strong>Z Trade</strong>
-      <p>Expedition reads the Path of Exile 2 Runeshape Combinations panel after one hotkey press and draws prices from the saved poe.ninja table. Altars, for Ritual, is present as a plugin slot and is not implemented yet.</p>
+      <p>Expedition reads the Path of Exile 2 Runeshape Combinations panel after one hotkey press and draws prices from the saved poe.ninja table. Altars reads the Ritual Favours window the same way. One hotkey press captures the game once and prices whichever of those panels is open.</p>
       <p>You can also test a screenshot file here.</p>
       <button id="pick-image">Test an image file</button>
       <pre id="recognize-result" class="muted"></pre>
@@ -708,7 +997,7 @@ document.addEventListener("keydown", (event) => {
     return;
   }
   stopHotkeyRecording();
-  void applyHotkey(result.hotkey);
+  void applyHotkey(result.hotkey, hotkeyTarget);
 }, true);
 
 api.getState().then((next) => {

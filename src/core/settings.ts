@@ -1,12 +1,30 @@
 import { DEFAULT_HOTKEY, validateHotkey } from "./hotkey.js";
 import { DisplayCurrency, sanitizeDisplayCurrency } from "./prices/displayCurrency.js";
 import { DEFAULT_PRICE_REFRESH_HOURS, sanitizeRefreshHours } from "./prices/refreshPolicy.js";
+import {
+  DEFAULT_GAMBLE_THRESHOLD,
+  GambleOrderEntry,
+  RecommendRule,
+  defaultRecommendSettings,
+  sanitizeGambleOrder,
+  sanitizeRecommendRules,
+} from "./recommend.js";
+import { RumourEntry, sanitizeRumours } from "./rumours.js";
+
+export const DEFAULT_ALTARS_HOTKEY = "Ctrl+Shift+R";
+export const DEFAULT_DEBUG_HOTKEY = "Alt+W";
 
 export interface AppSettings {
   checkerPathPoe1: string;
   checkerPathPoe2: string;
   startWithWindows: boolean;
+  /** Expedition scan hotkey. Kept as `hotkey` so older settings still load. */
   hotkey: string;
+  altarsHotkey: string;
+  debugHotkey: string;
+  debugShot: boolean;
+  expeditionAutomatic: boolean;
+  altarsAutomatic: boolean;
   ninjaBaseUrl: string;
   contact: string;
   refreshMinutes: number;
@@ -15,6 +33,11 @@ export interface AppSettings {
   leaguePoe1: string;
   leaguePoe2: string;
   displayCurrency: DisplayCurrency;
+  recommendRules: RecommendRule[];
+  gambleOrder: GambleOrderEntry[];
+  gambleThresholdChaos: number;
+  gamblesNeverBeatGuaranteed: boolean;
+  rumours: RumourEntry[];
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -22,6 +45,11 @@ export const DEFAULT_SETTINGS: AppSettings = {
   checkerPathPoe2: "",
   startWithWindows: false,
   hotkey: DEFAULT_HOTKEY,
+  altarsHotkey: DEFAULT_ALTARS_HOTKEY,
+  debugHotkey: DEFAULT_DEBUG_HOTKEY,
+  debugShot: false,
+  expeditionAutomatic: true,
+  altarsAutomatic: true,
   ninjaBaseUrl: "https://poe.ninja",
   contact: "",
   refreshMinutes: 20,
@@ -30,6 +58,11 @@ export const DEFAULT_SETTINGS: AppSettings = {
   leaguePoe1: "",
   leaguePoe2: "",
   displayCurrency: "ecd",
+  recommendRules: defaultRecommendSettings().rules,
+  gambleOrder: defaultRecommendSettings().gambleOrder,
+  gambleThresholdChaos: DEFAULT_GAMBLE_THRESHOLD,
+  gamblesNeverBeatGuaranteed: true,
+  rumours: sanitizeRumours(null),
 };
 
 export function migrateLoadedSettings(raw: unknown): { settings: AppSettings; persist: boolean } {
@@ -51,13 +84,21 @@ export function sanitizeSettings(input: Partial<AppSettings> | null | undefined)
   const merged: AppSettings = { ...DEFAULT_SETTINGS, ...(input ?? {}) };
   const checked = validateHotkey(String(merged.hotkey ?? ""));
   const hotkey = checked.ok && checked.hotkey ? checked.hotkey : DEFAULT_HOTKEY;
+  const altarsChecked = validateHotkey(String(merged.altarsHotkey ?? ""));
+  const debugChecked = validateHotkey(String(merged.debugHotkey ?? ""));
   const refresh = Number(merged.refreshMinutes);
   const timeout = Number(merged.overlayTimeoutSeconds);
+  const threshold = Number(merged.gambleThresholdChaos);
   return {
     checkerPathPoe1: String(merged.checkerPathPoe1 ?? "").trim(),
     checkerPathPoe2: String(merged.checkerPathPoe2 ?? "").trim(),
     startWithWindows: Boolean(merged.startWithWindows),
     hotkey,
+    altarsHotkey: altarsChecked.ok && altarsChecked.hotkey ? altarsChecked.hotkey : DEFAULT_ALTARS_HOTKEY,
+    debugHotkey: debugChecked.ok && debugChecked.hotkey ? debugChecked.hotkey : DEFAULT_DEBUG_HOTKEY,
+    debugShot: Boolean(merged.debugShot),
+    expeditionAutomatic: merged.expeditionAutomatic !== false,
+    altarsAutomatic: merged.altarsAutomatic !== false,
     ninjaBaseUrl: normalizeBaseUrl(String(merged.ninjaBaseUrl ?? "")),
     contact: String(merged.contact ?? "").trim(),
     refreshMinutes: Number.isFinite(refresh) ? Math.min(180, Math.max(15, Math.round(refresh))) : 20,
@@ -66,6 +107,11 @@ export function sanitizeSettings(input: Partial<AppSettings> | null | undefined)
     leaguePoe1: String(merged.leaguePoe1 ?? "").trim(),
     leaguePoe2: String(merged.leaguePoe2 ?? "").trim(),
     displayCurrency: sanitizeDisplayCurrency(merged.displayCurrency),
+    recommendRules: sanitizeRecommendRules(merged.recommendRules),
+    gambleOrder: sanitizeGambleOrder(merged.gambleOrder),
+    gambleThresholdChaos: Number.isFinite(threshold) ? Math.min(500, Math.max(0, threshold)) : DEFAULT_GAMBLE_THRESHOLD,
+    gamblesNeverBeatGuaranteed: merged.gamblesNeverBeatGuaranteed !== false,
+    rumours: sanitizeRumours(merged.rumours),
   };
 }
 

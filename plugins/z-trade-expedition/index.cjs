@@ -1,7 +1,7 @@
 /**
  * Z Trade Expedition.
- * One hotkey press captures the Path of Exile 2 window once and reads the
- * Runeshape Combinations panel with the scan code shipped in this plugin.
+ * The host captures the Path of Exile 2 window once, classifies it, and this
+ * plugin reads Runeshape Combinations or Uncharted Waters rumours.
  */
 
 module.exports = {
@@ -12,9 +12,18 @@ module.exports = {
 };
 
 async function runExpedition(host) {
+  const route = host.scan.route ? host.scan.route() : null;
+  if (route && route !== "expedition" && route !== "logbook" && route !== "unknown") return;
   if (host.games.focused() !== "poe2") {
     host.notice("Runeshape prices are for Path of Exile 2.");
     host.overlay.showStatus("Runeshape prices are for Path of Exile 2.");
+    return;
+  }
+  const capture = await host.capture.captureFocusedGame();
+  if (route === "logbook" && host.scan.runLogbook) {
+    const scan = await host.scan.runLogbook(capture.path);
+    host.overlay.showScan(capture, scan);
+    host.notice(scan && scan.found ? `Read ${scan.badges.length} island rumours.` : ((scan && scan.status) || "Uncharted Waters tooltip not found"));
     return;
   }
   const prices = host.prices.lines("poe2");
@@ -23,7 +32,6 @@ async function runExpedition(host) {
     host.overlay.showStatus("Prices are not loaded yet.");
     return;
   }
-  const capture = await host.capture.captureFocusedGame();
   const settings = host.settings.get();
   const scan = await host.scan.run(capture.path, prices, settings.displayCurrency || "ecd");
   host.overlay.showScan(capture, scan);
