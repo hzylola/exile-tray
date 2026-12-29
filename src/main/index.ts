@@ -30,9 +30,9 @@ import { recognizeRewardImage } from "../core/recognition/recognize.js";
 import { createTesseractEngine } from "../core/recognition/ocr.js";
 import { ScanProgress, ScanResult } from "../core/recognition/scan.js";
 import { applyRecommendation, recommendSettingsFrom } from "../core/applyRecommend.js";
-import { classifyImageBytes, classifyRaster, contentHash, nextWatchState, RouteDecision, WatchState } from "../core/router.js";
-import { decodeImage } from "../core/recognition/image.js";
-import { LogbookScanResult } from "../core/recognition/logbook.js";
+import { atlasPresent, classifyImageBytes, classifyRaster, nextWatchState, RouteDecision, WatchState, windowSignature } from "../core/router.js";
+import { cropRaster, decodeImage } from "../core/recognition/image.js";
+import { findLogbookTooltip, LogbookScanResult } from "../core/recognition/logbook.js";
 import { RitualScanResult } from "../core/recognition/altars/scan.js";
 import { cacheRitualIcons } from "../core/recognition/altars/iconCache.js";
 import { ScanSessionGate, workerMessageMatches } from "../core/scanSession.js";
@@ -96,6 +96,8 @@ let watchState: WatchState = { misses: 0, lastHash: null, lastKind: "none", show
 let watchBusy = false;
 let watchTimer: NodeJS.Timeout | null = null;
 let lastAtlasCheck = 0;
+let lastAtlasSeenAt = 0;
+let autoOverlay = false;
 let lastDebugReport: string[] = [];
 let hotkeyError: string | null = null;
 let lastNotice = "";
@@ -642,6 +644,7 @@ function probeHotkeyAvailability(): void {
 }
 
 async function handleHotkey(source: "expedition" | "altars" | "shared" | "auto" = "shared"): Promise<void> {
+  autoOverlay = source === "auto";
   if (source !== "auto" && (overlay?.visible() || scanLive)) {
     dismissScanSession();
     overlay?.hide();
@@ -888,10 +891,33 @@ function classifyCapture(imagePath: string): RouteDecision {
   const probePath = `${imagePath}.probe.png`;
   const source = existsSync(probePath) ? probePath : imagePath;
   try {
-    return classifyImageBytes(readFileSync(source));
+    return holdAtlas(classifyImageBytes(readFileSync(source)), readFileSync(source));
   } finally {
     removeCaptureFile(probePath);
   }
+}
+
+/** Keep Atlas true for a few seconds after it was last seen, so a tooltip that covers WORLD still routes to Logbook. */
+function holdAtlas(decision: RouteDecision, bytes: Buffer): RouteDecision {
+  if (decision.atlas || decision.kind === "logbook") {
+    lastAtlasSeenAt = Date.now();
+    return decision;
+  }
+  if (decision.kind !== "none" || Date.now() - lastAtlasSeenAt > 6000) return decision;
+  const image = decodeImage(bytes);
+  if (image.width / Math.max(1, image.height) >= 3) {
+    const half = Math.floor(image.width / 2);
+    const left = cropRaster(image, { x: 0, y: 0, width: half, height: image.height });
+    const right = cropRaster(image, { x: half, y: 0, width: image.width - half, height: image.height });
+    if (findLogbookTooltip(left) || findLogbookTooltip(right)) {
+      return { kind: "logbook", atlas: true, elapsedMs: decision.elapsedMs, reason: "Uncharted Waters tooltip" };
+    }
+    return decision;
+  }
+  if (findLogbookTooltip(image)) {
+    return { kind: "logbook", atlas: true, elapsedMs: decision.elapsedMs, reason: "Uncharted Waters tooltip" };
+  }
+  return decision;
 }
 
 function removeCaptureFile(imagePath: string): void {
@@ -1024,13 +1050,14 @@ async function watchGameScreen(): Promise<void> {
   try {
     const probePath = join(tmpdir(), `exile-tray-probe-${process.pid}.png`);
     await windowsHost.probe(title, probePath, 640);
-    const image = decodeImage(readFileSync(probePath));
+    const probeBytes = readFileSync(probePath);
+    const image = decodeImage(probeBytes);
     removeCaptureFile(probePath);
-    const decision = classifyRaster(image);
+    const decision = holdAtlas(classifyRaster(image), probeBytes);
     const atlasThrottled = decision.atlas && decision.kind !== "logbook" && watchState.lastKind !== "logbook" && Date.now() - lastAtlasCheck < 1000;
     if (atlasThrottled) return;
     if (decision.atlas) lastAtlasCheck = Date.now();
-    const hash = contentHash(image);
+    const hash = windowSignature(image, decision.kind);
     const allowed = decision.kind === "altars" ? altarsAuto : decision.kind === "expedition" || decision.kind === "logbook" ? expeditionAuto : true;
     const next = nextWatchState(watchState, allowed ? decision : { ...decision, kind: "none" }, hash);
     watchState = next;
@@ -1442,7 +1469,7 @@ function makePluginHost(pluginId: string, setTray: (items: TrayMenuItem[]) => vo
           badges.length > 0,
           status ?? null,
           badges,
-          settings.overlayTimeoutSeconds,
+          autoOverlay ? 0 : settings.overlayTimeoutSeconds,
         );
         startEscapePoll();
       },
@@ -1453,7 +1480,7 @@ function makePluginHost(pluginId: string, setTray: (items: TrayMenuItem[]) => vo
         const priced = result?.rows && result?.badges && !rumourScan
           ? applyRecommendation(result, prices?.poe2?.lines ?? [], recommendSettingsFrom(settings))
           : result;
-        overlay?.show(capture, priced, settings.overlayTimeoutSeconds);
+        overlay?.show(capture, priced, autoOverlay ? 0 : settings.overlayTimeoutSeconds);
         startEscapePoll();
       },
       showStatus(message) {

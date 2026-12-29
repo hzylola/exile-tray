@@ -90,8 +90,16 @@ function finishPanel(image: Raster, panel: Rect, method: PanelDetection["method"
   };
   const headerScore = parchmentFraction(image, header, panel);
   if (headerScore < 0.12) return { detection: null, stage: method === "expected" ? "expected-header" : "header-parchment" };
+  // The expected layout is a fallback. A bright map floor can pass the relative
+  // luminance check, so require the book rectangle to actually be parchment.
+  if (method === "expected" && panelParchmentColor(image, panel) < 0.25) {
+    return { detection: null, stage: "expected-parchment" };
+  }
   const rows = findRewardBands(image, panel);
   if (rows.length === 0) return { detection: null, stage: method === "expected" ? "expected-rows" : "reward-rows" };
+  if (method === "expected" && (rows.length < 2 || rows.some((row) => row.box.height > panel.height * 0.22))) {
+    return { detection: null, stage: "expected-rows" };
+  }
   return { detection: { panel, header, rows, headerScore, method }, stage: method };
 }
 
@@ -197,7 +205,9 @@ function findBottomEdge(image: Raster, left: number, right: number, top: number)
 }
 
 export function findRewardBands(image: Raster, panel: Rect): RewardBand[] {
-  const headerBottom = panel.y + Math.round(image.height * 0.048);
+  // 0.048 of the window height started inside the first reward row on a long
+  // 1080p list, so that row was clipped and dropped. The title sits above 0.03.
+  const headerBottom = panel.y + Math.round(image.height * 0.028);
   const searchBottom = Math.min(image.height - 1, panel.y + panel.height - Math.round(image.height * 0.02));
   const x0 = panel.x + Math.round(panel.width * 0.22);
   const x1 = Math.min(image.width - 1, panel.x + Math.round(panel.width * 0.9));
@@ -372,6 +382,26 @@ function rewardTextRight(image: Raster, panel: Rect, y0: number, y1: number, tex
   const padded = Math.min(border - 1, last + 3);
   if (last <= start + 4) return Math.max(textLeft + 8, border - 1);
   return padded;
+}
+
+function panelParchmentColor(image: Raster, panel: Rect): number {
+  let hit = 0;
+  let total = 0;
+  const x1 = Math.min(image.width, panel.x + panel.width);
+  const y1 = Math.min(image.height, panel.y + panel.height);
+  for (let y = Math.max(0, panel.y); y < y1; y += 3) {
+    for (let x = Math.max(0, panel.x); x < x1; x += 3) {
+      const i = (y * image.width + x) * 4;
+      const r = image.data[i];
+      const g = image.data[i + 1];
+      const b = image.data[i + 2];
+      const lum = (r + g + b) / 3;
+      const spread = Math.max(r, g, b) - Math.min(r, g, b);
+      total += 1;
+      if (lum >= 90 && lum <= 200 && spread <= 55 && r + 8 >= b) hit += 1;
+    }
+  }
+  return total ? hit / total : 0;
 }
 
 function parchmentFraction(image: Raster, rect: Rect, panel: Rect): number {

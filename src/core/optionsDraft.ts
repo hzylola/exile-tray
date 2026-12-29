@@ -21,6 +21,7 @@ export interface OptionsDraft {
   recommendRules: RecommendRule[];
   gambleOrder: GambleOrderEntry[];
   gambleThresholdChaos: string;
+  gambleFloorChaos: string;
   gamblesNeverBeatGuaranteed: boolean;
   rumours: RumourEntry[];
 }
@@ -56,6 +57,7 @@ export function draftFromSettings(settings: {
   recommendRules?: RecommendRule[];
   gambleOrder?: GambleOrderEntry[];
   gambleThresholdChaos?: number;
+  gambleFloorChaos?: number;
   gamblesNeverBeatGuaranteed?: boolean;
   rumours?: RumourEntry[];
 }): OptionsDraft {
@@ -80,6 +82,7 @@ export function draftFromSettings(settings: {
     recommendRules: (settings.recommendRules ?? defaults.rules).map((rule) => ({ ...rule })),
     gambleOrder: (settings.gambleOrder ?? defaults.gambleOrder).map((entry) => ({ ...entry })),
     gambleThresholdChaos: String(settings.gambleThresholdChaos ?? defaults.gambleThresholdChaos),
+    gambleFloorChaos: String(settings.gambleFloorChaos ?? defaults.gambleFloorChaos),
     gamblesNeverBeatGuaranteed: settings.gamblesNeverBeatGuaranteed !== false,
     rumours: (settings.rumours ?? DEFAULT_RUMOURS).map((entry) => ({ ...entry })),
   };

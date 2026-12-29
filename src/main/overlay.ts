@@ -160,7 +160,9 @@ export class PriceOverlay {
       badges: badges.map((badge) => ({ ...badge, detail: null })),
     }, "badges");
     if (this.hideTimer) clearTimeout(this.hideTimer);
-    this.hideTimer = setTimeout(() => this.hide(), Math.max(3, timeoutSeconds) * 1000);
+    this.hideTimer = null;
+    // Automatic mode keeps the badges up until the window closes or changes.
+    if (timeoutSeconds > 0) this.hideTimer = setTimeout(() => this.hide(), Math.max(3, timeoutSeconds) * 1000);
   }
 
   showStatus(message: string, timeoutSeconds: number): void {

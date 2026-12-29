@@ -72,9 +72,15 @@ function renderBadge(badge) {
   }
   if (label) {
     const kind = badge.label === "not-tradeable" || badge.priceText === "Not tradeable" ? "not-tradeable" : "no-data";
-    node.className = `badge label label-${kind}`;
+    node.className = `badge label label-${kind}${badge.recommended ? " recommended" : ""}`;
     node.textContent = kind === "not-tradeable" ? "Not tradeable" : "No poe.ninja data";
     if (badge.placement === "bottom") node.style.fontSize = `${Math.max(8, sizePx - 1)}px`;
+    if (badge.recommended) {
+      const star = document.createElement("span");
+      star.className = "star";
+      star.textContent = "★";
+      node.appendChild(star);
+    }
     anchor.appendChild(node);
     return anchor;
   }

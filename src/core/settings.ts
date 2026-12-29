@@ -2,6 +2,7 @@ import { DEFAULT_HOTKEY, validateHotkey } from "./hotkey.js";
 import { DisplayCurrency, sanitizeDisplayCurrency } from "./prices/displayCurrency.js";
 import { DEFAULT_PRICE_REFRESH_HOURS, sanitizeRefreshHours } from "./prices/refreshPolicy.js";
 import {
+  DEFAULT_GAMBLE_FLOOR,
   DEFAULT_GAMBLE_THRESHOLD,
   GambleOrderEntry,
   RecommendRule,
@@ -36,6 +37,7 @@ export interface AppSettings {
   recommendRules: RecommendRule[];
   gambleOrder: GambleOrderEntry[];
   gambleThresholdChaos: number;
+  gambleFloorChaos: number;
   gamblesNeverBeatGuaranteed: boolean;
   rumours: RumourEntry[];
 }
@@ -61,6 +63,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   recommendRules: defaultRecommendSettings().rules,
   gambleOrder: defaultRecommendSettings().gambleOrder,
   gambleThresholdChaos: DEFAULT_GAMBLE_THRESHOLD,
+  gambleFloorChaos: DEFAULT_GAMBLE_FLOOR,
   gamblesNeverBeatGuaranteed: true,
   rumours: sanitizeRumours(null),
 };
@@ -89,6 +92,7 @@ export function sanitizeSettings(input: Partial<AppSettings> | null | undefined)
   const refresh = Number(merged.refreshMinutes);
   const timeout = Number(merged.overlayTimeoutSeconds);
   const threshold = Number(merged.gambleThresholdChaos);
+  const floor = Number(merged.gambleFloorChaos);
   return {
     checkerPathPoe1: String(merged.checkerPathPoe1 ?? "").trim(),
     checkerPathPoe2: String(merged.checkerPathPoe2 ?? "").trim(),
@@ -110,6 +114,7 @@ export function sanitizeSettings(input: Partial<AppSettings> | null | undefined)
     recommendRules: sanitizeRecommendRules(merged.recommendRules),
     gambleOrder: sanitizeGambleOrder(merged.gambleOrder),
     gambleThresholdChaos: Number.isFinite(threshold) ? Math.min(500, Math.max(0, threshold)) : DEFAULT_GAMBLE_THRESHOLD,
+    gambleFloorChaos: Number.isFinite(floor) ? Math.min(500, Math.max(0, floor)) : DEFAULT_GAMBLE_FLOOR,
     gamblesNeverBeatGuaranteed: merged.gamblesNeverBeatGuaranteed !== false,
     rumours: sanitizeRumours(merged.rumours),
   };

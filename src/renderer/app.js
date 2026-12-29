@@ -351,6 +351,7 @@ function readOptionsForm() {
     leaguePoe2: value("league-poe2", base.leaguePoe2),
     displayCurrency: value("display-currency", base.displayCurrency) || "ecd",
     gambleThresholdChaos: value("gamble-threshold", base.gambleThresholdChaos),
+    gambleFloorChaos: value("gamble-floor", base.gambleFloorChaos),
     gamblesNeverBeatGuaranteed: checked("gambles-never", base.gamblesNeverBeatGuaranteed),
     recommendRules: base.recommendRules,
     gambleOrder: base.gambleOrder,
@@ -469,14 +470,15 @@ function optionsPaneHtml(draft) {
         <label><input id="start-windows" type="checkbox" ${draft.startWithWindows ? "checked" : ""} /> Start with Windows</label>
         <label for="overlay-timeout">Seconds to keep reward prices on screen</label>
         <input id="overlay-timeout" type="text" value="${escapeAttr(draft.overlayTimeoutSeconds)}" />
-        <label class="switch"><input id="debug-shot" type="checkbox" ${draft.debugShot ? "checked" : ""} /> Save a state shot when the debug hotkey is pressed</label>
+        <strong>State shot / debugging</strong>
+        <label class="switch"><input id="debug-shot" type="checkbox" ${draft.debugShot ? "checked" : ""} /> Enabled</label>
         <label>Debug hotkey</label>
         <div class="row">
           <button type="button" id="debug-hotkey-recorder" class="hotkey-recorder">${escapeHtml(hotkeyRecording && hotkeyTarget === "debugHotkey" ? "Press a key…" : draft.debugHotkey)}</button>
           <button type="button" id="debug-hotkey-reset">Reset to default</button>
           <button type="button" id="open-debug">Open debugging folder</button>
         </div>
-        <p class="muted">State shots are off by default. Each press saves a screenshot and a text report under the Exile Tray debugging folder. Nothing is sent to the game.</p>
+        <p class="muted">State shots are off by default. When Enabled is on, ${escapeHtml(draft.debugHotkey || "Alt+W")} saves a screenshot and a text report under the Exile Tray debugging folder. Nothing is sent to the game.</p>
       </div>`;
   }
   if (optionsPane === "apt") {
@@ -559,6 +561,8 @@ function expeditionPaneHtml(draft) {
       </tbody></table>
       <label for="gamble-threshold">5x Random Currency wins when all guaranteed rows are below</label>
       <div class="row"><input id="gamble-threshold" type="text" value="${escapeAttr(draft.gambleThresholdChaos)}" /><span>chaos</span></div>
+      <label for="gamble-floor">Any gamble wins when all guaranteed rows are below</label>
+      <div class="row"><input id="gamble-floor" type="text" value="${escapeAttr(draft.gambleFloorChaos)}" /><span>chaos</span></div>
       <label class="switch"><input id="gambles-never" type="checkbox" ${draft.gamblesNeverBeatGuaranteed ? "checked" : ""} /> Gambles never beat guaranteed rows</label>
     </div>
     <div class="card">
@@ -651,6 +655,7 @@ function bindOptionsPane(root) {
     draft.recommendRules = defaults.rules;
     draft.gambleOrder = defaults.gambleOrder;
     draft.gambleThresholdChaos = String(defaults.gambleThresholdChaos);
+    draft.gambleFloorChaos = String(defaults.gambleFloorChaos);
     draft.gamblesNeverBeatGuaranteed = true;
     optionsView = { dirty: true, mounted: true, draft };
     renderOptions(true);
@@ -732,6 +737,7 @@ function syncOptionsForm(draft) {
   setFieldValue("league-poe2", draft.leaguePoe2);
   setFieldValue("display-currency", draft.displayCurrency);
   setFieldValue("gamble-threshold", draft.gambleThresholdChaos);
+  setFieldValue("gamble-floor", draft.gambleFloorChaos);
   const start = document.getElementById("start-windows");
   if (start && document.activeElement !== start) start.checked = Boolean(draft.startWithWindows);
   const recorder = document.getElementById("hotkey-recorder");
@@ -898,6 +904,7 @@ async function saveOptions() {
     recommendRules: draft.recommendRules,
     gambleOrder: draft.gambleOrder,
     gambleThresholdChaos: Number(draft.gambleThresholdChaos),
+    gambleFloorChaos: Number(draft.gambleFloorChaos),
     gamblesNeverBeatGuaranteed: draft.gamblesNeverBeatGuaranteed,
     rumours: draft.rumours,
     ninjaBaseUrl: draft.ninjaBaseUrl,

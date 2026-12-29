@@ -28,10 +28,13 @@ export interface RecommendSettings {
   rules: RecommendRule[];
   gambleOrder: GambleOrderEntry[];
   gambleThresholdChaos: number;
+  /** When every guaranteed row is below this chaos value, any gamble wins. */
+  gambleFloorChaos: number;
   gamblesNeverBeatGuaranteed: boolean;
 }
 
 export const DEFAULT_GAMBLE_THRESHOLD = 5;
+export const DEFAULT_GAMBLE_FLOOR = 1;
 
 export const DEFAULT_RECOMMEND_RULES: RecommendRule[] = [
   { id: "mirror", name: "Mirror of Kalandra", kind: "fixed", estimatedChaos: null },
@@ -83,6 +86,7 @@ export function defaultRecommendSettings(): RecommendSettings {
     rules: DEFAULT_RECOMMEND_RULES.map((rule) => ({ ...rule })),
     gambleOrder: DEFAULT_GAMBLE_ORDER.map((entry) => ({ ...entry })),
     gambleThresholdChaos: DEFAULT_GAMBLE_THRESHOLD,
+    gambleFloorChaos: DEFAULT_GAMBLE_FLOOR,
     gamblesNeverBeatGuaranteed: true,
   };
 }
@@ -108,12 +112,8 @@ export function chooseRecommendedIndex(rows: RecommendRow[], settings: Recommend
       const pool = [...guaranteed, ...valued.filter((row) => !guaranteed.includes(row))];
       const best = bestByPrice(pool);
       if (best) {
-        const exception = randomCurrencyException(prepared, settings);
-        if (exception != null && settings.gamblesNeverBeatGuaranteed) return exception;
-        if (exception != null && !settings.gamblesNeverBeatGuaranteed) {
-          const gambleBest = bestGamble(prepared, settings);
-          if (gambleBest != null) return gambleBest;
-        }
+        const exception = gambleException(prepared, settings);
+        if (exception != null) return exception;
         return best.index;
       }
       continue;
@@ -127,7 +127,7 @@ export function chooseRecommendedIndex(rows: RecommendRow[], settings: Recommend
 
   const guaranteed = prepared.filter((row) => !row.gamble);
   if (guaranteed.length) {
-    const exception = randomCurrencyException(prepared, settings);
+    const exception = gambleException(prepared, settings);
     if (exception != null) return exception;
     if (!settings.gamblesNeverBeatGuaranteed) {
       const gambleBest = bestGamble(prepared, settings);
@@ -171,17 +171,26 @@ function bestByPrice<T extends { priceChaos: number | null; index: number }>(row
   return best;
 }
 
-function randomCurrencyException(
+function gambleException(
   rows: Array<RecommendRow & { index: number }>,
   settings: RecommendSettings,
 ): number | null {
-  if (!settings.gamblesNeverBeatGuaranteed) return null;
   const guaranteed = rows.filter((row) => !row.gamble);
   if (!guaranteed.length) return null;
-  const allBelow = guaranteed.every((row) => row.priceChaos != null && row.priceChaos < settings.gambleThresholdChaos);
-  if (!allBelow) return null;
-  const currency = rows.find((row) => isRandomCurrency(row.name));
-  return currency ? currency.index : null;
+  // 5x Random Currency still wins when every guaranteed row is under the 5c line.
+  if (settings.gamblesNeverBeatGuaranteed && allGuaranteedBelow(guaranteed, settings.gambleThresholdChaos)) {
+    const currency = rows.find((row) => isRandomCurrency(row.name));
+    if (currency) return currency.index;
+  }
+  // Under 1c, any gamble beats the guaranteed rows. Gamble-only order decides.
+  if (allGuaranteedBelow(guaranteed, settings.gambleFloorChaos)) {
+    return bestGamble(rows, settings);
+  }
+  return null;
+}
+
+function allGuaranteedBelow(rows: Array<{ priceChaos: number | null }>, threshold: number): boolean {
+  return rows.every((row) => row.priceChaos != null && row.priceChaos < threshold);
 }
 
 function bestGamble(rows: Array<RecommendRow & { index: number }>, settings: RecommendSettings): number | null {

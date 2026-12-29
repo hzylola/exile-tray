@@ -232,6 +232,8 @@ describe("0.5.0 settings", () => {
     expect(settings.debugShot).toBe(false);
     expect(settings.debugHotkey).toBe("Alt+W");
     expect(settings.gamblesNeverBeatGuaranteed).toBe(true);
+    expect(settings.gambleFloorChaos).toBe(1);
+    expect(settings.gambleThresholdChaos).toBe(5);
     expect(settings.rumours.length).toBeGreaterThanOrEqual(20);
   });
 });

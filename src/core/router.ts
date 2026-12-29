@@ -1,6 +1,7 @@
-import { cropRaster, decodeImage, Raster, resizeBilinear } from "./recognition/image.js";
-import { detectRuneshapePanelDetailed } from "./recognition/panel.js";
+import { cropRaster, decodeImage, Raster, Rect, resizeBilinear } from "./recognition/image.js";
+import { detectRuneshapePanelDetailed, expectedPanelRect } from "./recognition/panel.js";
 import { findLogbookTooltip } from "./recognition/logbook.js";
+import { locateFavoursGrid } from "./recognition/altars/grid.js";
 
 export type RouteKind = "expedition" | "altars" | "logbook" | "none";
 
@@ -16,24 +17,44 @@ const CLASSIFY_WIDTH = 640;
 /** Cheap signature check used by the automatic watcher and the hotkey router. */
 export function classifyRaster(image: Raster): RouteDecision {
   const started = Date.now();
-  const small = image.width > CLASSIFY_WIDTH
-    ? resizeBilinear(image, CLASSIFY_WIDTH, Math.max(1, Math.round(image.height * CLASSIFY_WIDTH / image.width)))
-    : image;
-  const decision = classifyView(small);
-  // Two 16:9 monitors side by side make a frame wider than 3:1. The game sits
-  // on one monitor, so a miss on the combined view is retried on each half.
-  if (decision.kind === "none" && small.width / Math.max(1, small.height) >= 3) {
-    const half = Math.floor(small.width / 2);
-    const left = classifyView(cropRaster(small, { x: 0, y: 0, width: half, height: small.height }));
+  // Split a dual-monitor frame before the 640-wide downscale. Halving a
+  // 640x180 probe leaves each monitor too short for the Runeshape detector.
+  if (image.width / Math.max(1, image.height) >= 3) {
+    const half = Math.floor(image.width / 2);
+    const left = classifyView(prepareHalf(cropRaster(image, { x: 0, y: 0, width: half, height: image.height })));
     if (left.kind !== "none") return { ...left, elapsedMs: Date.now() - started };
-    const right = classifyView(cropRaster(small, { x: half, y: 0, width: small.width - half, height: small.height }));
+    const right = classifyView(prepareHalf(cropRaster(image, { x: half, y: 0, width: image.width - half, height: image.height })));
     if (right.kind !== "none") return { ...right, elapsedMs: Date.now() - started };
+    return {
+      kind: "none",
+      atlas: left.atlas || right.atlas,
+      elapsedMs: Date.now() - started,
+      reason: left.atlas || right.atlas ? "Atlas is open without an Uncharted Waters tooltip" : "No Expedition, Ritual, or Logbook window",
+    };
   }
+  const decision = classifyView(downscale(image));
   return { ...decision, elapsedMs: Date.now() - started };
 }
 
+function downscale(image: Raster): Raster {
+  if (image.width <= CLASSIFY_WIDTH) return image;
+  return resizeBilinear(image, CLASSIFY_WIDTH, Math.max(1, Math.round(image.height * CLASSIFY_WIDTH / image.width)));
+}
+
+function prepareHalf(image: Raster): Raster {
+  return downscale(image);
+}
+
 function classifyView(small: Raster): RouteDecision {
-  const atlas = atlasWorldPresent(small);
+  // Runeshape is a left-hand parchment book. Check it before Atlas or Logbook
+  // so a bright map or a false WORLD caption cannot steal the Expedition route.
+  if (runeshapePresent(small)) {
+    return { kind: "expedition", atlas: false, elapsedMs: 0, reason: "Runeshape panel" };
+  }
+  if (ritualSignature(small)) {
+    return { kind: "altars", atlas: false, elapsedMs: 0, reason: "Ritual Favours window" };
+  }
+  const atlas = atlasPresent(small);
   if (atlas) {
     const tooltip = findLogbookTooltip(small);
     return {
@@ -43,16 +64,6 @@ function classifyView(small: Raster): RouteDecision {
       reason: tooltip ? "Uncharted Waters tooltip" : "Atlas is open without an Uncharted Waters tooltip",
     };
   }
-  if (detectRuneshapePanelDetailed(small).detection?.method === "geometry") {
-    return { kind: "expedition", atlas: false, elapsedMs: 0, reason: "Runeshape panel" };
-  }
-  if (ritualSignature(small)) {
-    return { kind: "altars", atlas: false, elapsedMs: 0, reason: "Ritual Favours window" };
-  }
-  const tooltip = findLogbookTooltip(small);
-  if (tooltip) {
-    return { kind: "logbook", atlas: false, elapsedMs: 0, reason: "Uncharted Waters tooltip" };
-  }
   return { kind: "none", atlas: false, elapsedMs: 0, reason: "No Expedition, Ritual, or Logbook window" };
 }
 
@@ -60,8 +71,70 @@ export function classifyImageBytes(bytes: Buffer): RouteDecision {
   return classifyRaster(decodeImage(bytes));
 }
 
+function eachView(image: Raster): Raster[] {
+  if (image.width / Math.max(1, image.height) < 3) return [image];
+  const half = Math.floor(image.width / 2);
+  return [
+    cropRaster(image, { x: 0, y: 0, width: half, height: image.height }),
+    cropRaster(image, { x: half, y: 0, width: image.width - half, height: image.height }),
+  ];
+}
+
+/** Atlas is open when WORLD is readable or the Atlas chrome is still visible. */
+export function atlasPresent(image: Raster): boolean {
+  return eachView(image).some((view) => atlasWorldOnView(view) || atlasChromePresent(view));
+}
+
+/**
+ * Runeshape Combinations. Geometry is enough. The expected left-book layout is
+ * accepted only when that rectangle is parchment, so a bright map floor cannot
+ * start an Expedition scan.
+ */
+export function runeshapePresent(image: Raster): boolean {
+  // A dual-monitor 640 probe leaves each monitor about 180px tall. The full
+  // detector refuses frames under 240px, so the cheap gate uses parchment and
+  // reward-row contrast on the expected left book instead.
+  if (image.height < 240 || image.width < 320) return shortRuneshapePresent(image);
+  const detected = detectRuneshapePanelDetailed(image);
+  if (detected.detection?.method === "geometry") return true;
+  const panel = detected.detection?.panel ?? expectedPanelRect(image);
+  if (panelParchmentFraction(image, panel) < 0.35) return false;
+  if (!detected.detection) return false;
+  const tall = detected.detection.rows.some((row) => row.box.height > detected.detection!.panel.height * 0.22);
+  return detected.detection.rows.length >= 2 && !tall;
+}
+
+function shortRuneshapePresent(image: Raster): boolean {
+  const panel = expectedPanelRect(image);
+  if (panel.width < 24 || panel.height < 40) return false;
+  if (panelParchmentFraction(image, panel) < 0.35) return false;
+  let bands = 0;
+  let inBand = false;
+  const x0 = panel.x + Math.round(panel.width * 0.12);
+  const x1 = panel.x + Math.round(panel.width * 0.88);
+  for (let y = panel.y + Math.round(panel.height * 0.18); y < panel.y + panel.height - 2; y++) {
+    let dark = 0;
+    let samples = 0;
+    for (let x = x0; x < x1; x += 2) {
+      if (x < 0 || x >= image.width || y < 0 || y >= image.height) continue;
+      const i = (y * image.width + x) * 4;
+      const lum = (image.data[i] + image.data[i + 1] + image.data[i + 2]) / 3;
+      samples += 1;
+      if (lum < 90) dark += 1;
+    }
+    const row = samples > 0 && dark / samples > 0.18;
+    if (row && !inBand) bands += 1;
+    inBand = row;
+  }
+  return bands >= 2;
+}
+
 /** Atlas WORLD header: a short gold caption in the top band of the game view. */
 export function atlasWorldPresent(image: Raster): boolean {
+  return eachView(image).some((view) => atlasWorldOnView(view));
+}
+
+function atlasWorldOnView(image: Raster): boolean {
   const top = Math.max(8, Math.round(image.height * 0.045));
   const minSpan = Math.max(8, Math.round(image.width * 0.012));
   const maxSpan = Math.max(minSpan + 6, Math.round(image.width * 0.045));
@@ -71,7 +144,10 @@ export function atlasWorldPresent(image: Raster): boolean {
     let count = 0;
     const close = (end: number) => {
       const span = end - start;
-      if (count >= 8 && span >= minSpan && span <= maxSpan) return true;
+      const mid = (start + end) / 2 / image.width;
+      // WORLD sits in the top centre of the game view. Gold UI on a side monitor
+      // or a browser window is outside that band.
+      if (count >= 8 && span >= minSpan && span <= maxSpan && mid >= 0.42 && mid <= 0.62) return true;
       return false;
     };
     for (let x = 0; x < image.width; x++) {
@@ -97,6 +173,67 @@ export function atlasWorldPresent(image: Raster): boolean {
   return partialWorldCaption(image, top);
 }
 
+/**
+ * Atlas chrome that stays visible when a tooltip covers WORLD: the ACT tab row
+ * under the search field, and the QUESTS button on the right.
+ */
+export function atlasChromePresent(image: Raster): boolean {
+  // QUESTS gold often disappears on a 640-wide dual-monitor probe. The ACT tab
+  // row stays readable and is enough when WORLD is covered by a tooltip.
+  return eachView(image).some((view) => actTabsPresent(view));
+}
+
+function actTabsPresent(image: Raster): boolean {
+  const y0 = Math.max(1, Math.round(image.height * 0.035));
+  const y1 = Math.min(image.height - 1, Math.round(image.height * 0.09));
+  const x0 = Math.round(image.width * 0.28);
+  const x1 = Math.round(image.width * 0.72);
+  let gold = 0;
+  let dark = 0;
+  let samples = 0;
+  const columns = new Set<number>();
+  for (let y = y0; y < y1; y++) {
+    for (let x = x0; x < x1; x++) {
+      const i = (y * image.width + x) * 4;
+      const r = image.data[i];
+      const g = image.data[i + 1];
+      const b = image.data[i + 2];
+      const lum = (r + g + b) / 3;
+      samples += 1;
+      if (lum < 48) dark += 1;
+      if (r > 140 && g > 100 && b < 120 && r > b + 30) {
+        gold += 1;
+        columns.add(Math.floor((x - x0) / Math.max(1, Math.round(image.width * 0.02))));
+      }
+    }
+  }
+  // ACT tabs sit on the dark Atlas header. A bright map can have gold pixels
+  // without that dark band or a separated row of tab labels.
+  const minGold = Math.max(12, Math.round(image.width * 0.04));
+  return samples > 40 && dark / samples > 0.45 && gold >= minGold && columns.size >= 4;
+}
+
+function questButtonPresent(image: Raster): boolean {
+  const x0 = Math.round(image.width * 0.86);
+  const y1 = Math.max(8, Math.round(image.height * 0.08));
+  let gold = 0;
+  let dark = 0;
+  let samples = 0;
+  for (let y = 1; y < y1; y++) {
+    for (let x = x0; x < image.width - 1; x++) {
+      const i = (y * image.width + x) * 4;
+      const r = image.data[i];
+      const g = image.data[i + 1];
+      const b = image.data[i + 2];
+      const lum = (r + g + b) / 3;
+      samples += 1;
+      if (lum < 50) dark += 1;
+      if (r > 140 && g > 100 && b < 130 && r > b + 25) gold += 1;
+    }
+  }
+  return samples > 20 && dark / samples > 0.35 && gold >= 4;
+}
+
 function partialWorldCaption(image: Raster, top: number): boolean {
   const hits: Array<{ x: number; y: number }> = [];
   for (let y = 1; y < top; y++) {
@@ -115,6 +252,8 @@ function partialWorldCaption(image: Raster, top: number): boolean {
   for (const hit of hits) {
     const rows = new Set<number>();
     let count = 0;
+    const mid = (hit.x + limit / 2) / image.width;
+    if (mid < 0.40 || mid > 0.64) continue;
     for (const other of hits) {
       if (other.x < hit.x || other.x > hit.x + limit) continue;
       count += 1;
@@ -128,6 +267,26 @@ function partialWorldCaption(image: Raster, top: number): boolean {
   // Scattered gold from other windows can fill a short run. A covered WORLD
   // caption keeps most of the top-band gold inside that one cluster.
   return best >= 12 && bestRows >= 4 && best / hits.length >= 0.75;
+}
+
+function panelParchmentFraction(image: Raster, panel: Rect): number {
+  let hit = 0;
+  let total = 0;
+  const x1 = Math.min(image.width, panel.x + panel.width);
+  const y1 = Math.min(image.height, panel.y + panel.height);
+  for (let y = Math.max(0, panel.y); y < y1; y += 3) {
+    for (let x = Math.max(0, panel.x); x < x1; x += 3) {
+      const i = (y * image.width + x) * 4;
+      const r = image.data[i];
+      const g = image.data[i + 1];
+      const b = image.data[i + 2];
+      const lum = (r + g + b) / 3;
+      const spread = Math.max(r, g, b) - Math.min(r, g, b);
+      total += 1;
+      if (lum >= 90 && lum <= 200 && spread <= 55 && r + 8 >= b) hit += 1;
+    }
+  }
+  return total ? hit / total : 0;
 }
 
 /**
@@ -198,21 +357,89 @@ function favoursTitleBand(image: Raster): { x: number; y: number; width: number 
 }
 
 export function contentHash(image: Raster): string {
+  return windowSignature(image, "none");
+}
+
+/**
+ * Signature of the open window only. The animated world behind the panel and
+ * the price overlay beside it are left out, so an unchanged window keeps the
+ * same hash after the badges are drawn.
+ */
+export function windowSignature(image: Raster, kind: RouteKind): string {
+  if (image.width / Math.max(1, image.height) >= 3) {
+    const half = Math.floor(image.width / 2);
+    const left = prepareHalf(cropRaster(image, { x: 0, y: 0, width: half, height: image.height }));
+    const right = prepareHalf(cropRaster(image, { x: half, y: 0, width: image.width - half, height: image.height }));
+    const leftKind = classifyView(left).kind;
+    if (leftKind === kind && kind !== "none") return hashRegion(left, kind);
+    const rightKind = classifyView(right).kind;
+    if (rightKind === kind && kind !== "none") return hashRegion(right, kind);
+  }
+  return hashRegion(image, kind);
+}
+
+function hashRegion(image: Raster, kind: RouteKind): string {
+  const region = signatureRegion(image, kind);
   let hash = 2166136261;
-  const stepX = Math.max(1, Math.floor(image.width / 48));
-  const stepY = Math.max(1, Math.floor(image.height / 28));
-  for (let y = 0; y < image.height; y += stepY) {
-    for (let x = 0; x < image.width; x += stepX) {
+  const stepX = Math.max(1, Math.floor(region.width / 24));
+  const stepY = Math.max(1, Math.floor(region.height / 16));
+  for (let y = region.y; y < region.y + region.height; y += stepY) {
+    for (let x = region.x; x < region.x + region.width; x += stepX) {
+      if (x < 0 || y < 0 || x >= image.width || y >= image.height) continue;
       const i = (y * image.width + x) * 4;
-      hash ^= image.data[i];
+      // Quantize so overlay anti-aliasing and small animation inside the
+      // window do not look like a content change.
+      hash ^= image.data[i] >> 3;
       hash = Math.imul(hash, 16777619);
-      hash ^= image.data[i + 1];
+      hash ^= image.data[i + 1] >> 3;
       hash = Math.imul(hash, 16777619);
-      hash ^= image.data[i + 2];
+      hash ^= image.data[i + 2] >> 3;
       hash = Math.imul(hash, 16777619);
     }
   }
   return (hash >>> 0).toString(16);
+}
+
+function signatureRegion(image: Raster, kind: RouteKind): Rect {
+  if (kind === "expedition") {
+    const detected = detectRuneshapePanelDetailed(image).detection;
+    if (detected) return inset(detected.panel, image);
+    return inset(expectedPanelRect(image), image);
+  }
+  if (kind === "logbook") {
+    const tooltip = findLogbookTooltip(image);
+    if (tooltip) return inset(tooltip, image);
+  }
+  if (kind === "altars") {
+    const grid = locateFavoursGrid(image);
+    if (grid) {
+      return inset({
+        x: Math.round(grid.x),
+        y: Math.round(grid.y),
+        width: Math.round(grid.columns * grid.cell),
+        height: Math.round(grid.rows * grid.cell),
+      }, image);
+    }
+  }
+  return {
+    x: 0,
+    y: 0,
+    width: Math.max(1, Math.round(image.width * 0.42)),
+    height: Math.max(1, Math.round(image.height * 0.7)),
+  };
+}
+
+function inset(rect: Rect, image: Raster): Rect {
+  const padX = Math.max(2, Math.round(rect.width * 0.08));
+  const padY = Math.max(2, Math.round(rect.height * 0.08));
+  const x = Math.max(0, rect.x + padX);
+  const y = Math.max(0, rect.y + padY);
+  return {
+    x,
+    y,
+    width: Math.max(1, Math.min(image.width - x, rect.width - padX * 2)),
+    height: Math.max(1, Math.min(image.height - y, rect.height - padY * 2)),
+  };
 }
 
 export interface WatchState {
