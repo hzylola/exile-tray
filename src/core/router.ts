@@ -22,14 +22,28 @@ export function classifyRaster(image: Raster): RouteDecision {
   if (image.width / Math.max(1, image.height) >= 3) {
     const half = Math.floor(image.width / 2);
     const left = classifyView(prepareHalf(cropRaster(image, { x: 0, y: 0, width: half, height: image.height })));
-    if (left.kind !== "none") return { ...left, elapsedMs: Date.now() - started };
     const right = classifyView(prepareHalf(cropRaster(image, { x: half, y: 0, width: image.width - half, height: image.height })));
+    // Atlas or an Uncharted Waters tooltip beats Ritual on the other monitor.
+    // Ritual never runs while the Atlas is open.
+    if (left.kind === "logbook" || right.kind === "logbook") {
+      const hit = left.kind === "logbook" ? left : right;
+      return { ...hit, atlas: true, elapsedMs: Date.now() - started };
+    }
+    if ((left.atlas || right.atlas) && left.kind !== "altars" && right.kind !== "altars") {
+      return {
+        kind: "none",
+        atlas: true,
+        elapsedMs: Date.now() - started,
+        reason: "Atlas is open without an Uncharted Waters tooltip",
+      };
+    }
+    if (left.kind !== "none") return { ...left, elapsedMs: Date.now() - started };
     if (right.kind !== "none") return { ...right, elapsedMs: Date.now() - started };
     return {
       kind: "none",
-      atlas: left.atlas || right.atlas,
+      atlas: false,
       elapsedMs: Date.now() - started,
-      reason: left.atlas || right.atlas ? "Atlas is open without an Uncharted Waters tooltip" : "No Expedition, Ritual, or Logbook window",
+      reason: "No Expedition, Ritual, or Logbook window",
     };
   }
   const decision = classifyView(downscale(image));
@@ -51,17 +65,21 @@ function classifyView(small: Raster): RouteDecision {
   if (runeshapePresent(small)) {
     return { kind: "expedition", atlas: false, elapsedMs: 0, reason: "Runeshape panel" };
   }
+  const atlas = atlasPresent(small);
+  const tooltip = atlas ? findLogbookTooltip(small) : null;
+  if (tooltip) {
+    return { kind: "logbook", atlas: true, elapsedMs: 0, reason: "Uncharted Waters tooltip" };
+  }
+  // A Favours window is not the Atlas. A false Atlas caption must not hide Ritual.
   if (ritualSignature(small)) {
     return { kind: "altars", atlas: false, elapsedMs: 0, reason: "Ritual Favours window" };
   }
-  const atlas = atlasPresent(small);
   if (atlas) {
-    const tooltip = findLogbookTooltip(small);
     return {
-      kind: tooltip ? "logbook" : "none",
+      kind: "none",
       atlas: true,
       elapsedMs: 0,
-      reason: tooltip ? "Uncharted Waters tooltip" : "Atlas is open without an Uncharted Waters tooltip",
+      reason: "Atlas is open without an Uncharted Waters tooltip",
     };
   }
   return { kind: "none", atlas: false, elapsedMs: 0, reason: "No Expedition, Ritual, or Logbook window" };
@@ -312,7 +330,32 @@ export function ritualSignature(image: Raster): boolean {
       if (lum < 42) dark += 1;
     }
   }
-  return samples > 30 && dark / samples > 0.35;
+  if (!(samples > 30 && dark / samples > 0.35)) return false;
+  // A dark browser or chat can share the gold title colours. Favours cells
+  // repeat as a row of bordered squares under that title.
+  return favoursCellsPresent(image, band);
+}
+
+function favoursCellsPresent(image: Raster, band: { x: number; y: number; width: number }): boolean {
+  const y0 = Math.min(image.height - 2, band.y + Math.round(image.height * 0.06));
+  const y1 = Math.min(image.height - 1, band.y + Math.round(image.height * 0.55));
+  const x0 = Math.max(1, band.x - Math.round(image.width * 0.16));
+  const x1 = Math.min(image.width - 1, band.x + band.width + Math.round(image.width * 0.22));
+  if (y1 - y0 < 8 || x1 - x0 < 16) return false;
+  const colEdge = new Array<number>(image.width).fill(0);
+  const rows = Math.max(1, Math.floor((y1 - y0) / 2));
+  for (let y = y0; y < y1; y += 2) {
+    for (let x = x0; x < x1; x++) {
+      const i = (y * image.width + x) * 4;
+      const j = (y * image.width + x - 1) * 4;
+      const lum = (image.data[i] + image.data[i + 1] + image.data[i + 2]) / 3;
+      const prev = (image.data[j] + image.data[j + 1] + image.data[j + 2]) / 3;
+      if (Math.abs(lum - prev) > 28) colEdge[x] += 1;
+    }
+  }
+  let strong = 0;
+  for (let x = x0; x < x1; x++) if (colEdge[x] > rows / 4) strong += 1;
+  return strong >= 4;
 }
 
 function favoursTitleBand(image: Raster): { x: number; y: number; width: number } | null {

@@ -38,7 +38,6 @@ export async function renderRitualPreview(bytes: Buffer, scan: RitualScanResult,
     sizePx: badge.sizePx,
     label: badge.label,
     placement: badge.placement,
-    fitWidth: badge.box.width / shot.width,
   }));
   writeFileSync(join(workDir, "preview.html"), previewHtml(shot.width, shot.height, scan, badges));
   const out = join(workDir, "preview.png");

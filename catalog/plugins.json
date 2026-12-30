@@ -4,21 +4,21 @@
     {
       "id": "z-trade-expedition",
       "name": "Z Trade: Expedition",
-      "version": "0.5.1",
+      "version": "0.5.2",
       "description": "Reads Runeshape Combinations and Uncharted Waters rumours, then shows cached prices and rumour ranks.",
       "apiVersion": 1,
-      "downloadUrl": "https://github.com/hzylola/exile-tray/releases/download/v0.5.1/z-trade-expedition-0.5.1.zip",
-      "sha256": "b6117e406fe3e1ff7ae4b4c8d934f240d65d611b7dd227b289c4e45af7fdacae",
-      "size": 286959
+      "downloadUrl": "https://github.com/hzylola/exile-tray/releases/download/v0.5.2/z-trade-expedition-0.5.2.zip",
+      "sha256": "2bed075276f3fab792c96720de0e3466384a02ab3170ead477d8859e63f34587",
+      "size": 290146
     },
     {
       "id": "z-trade-altars",
       "name": "Z Trade: Altars (Beta)",
-      "version": "0.5.1",
+      "version": "0.5.2",
       "description": "Beta. Reads the Ritual Favours window and shows cached prices.",
       "apiVersion": 1,
-      "downloadUrl": "https://github.com/hzylola/exile-tray/releases/download/v0.5.1/z-trade-altars-0.5.1.zip",
-      "sha256": "4f8b43081f4b150e03e3e43a444bd9e77a743ec52b8557a5fb2606aae4ed218a",
+      "downloadUrl": "https://github.com/hzylola/exile-tray/releases/download/v0.5.2/z-trade-altars-0.5.2.zip",
+      "sha256": "97f2fa1a35ab9fdcd8b3947e5ceed5d68fbdca27937362fc1f24b65992ac8237",
       "size": 990
     }
   ]

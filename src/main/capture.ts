@@ -9,6 +9,7 @@ export interface WindowCapture {
   width: number;
   height: number;
   path: string;
+  dpiScale?: number;
 }
 
 export interface KeyPoll {
@@ -64,6 +65,22 @@ export class WindowsHost {
     return this.request({ cmd: "poll" }).then((parsed) => {
       const result = parsed as { escape?: boolean; left?: boolean };
       return { escape: Boolean(result.escape), left: Boolean(result.left) };
+    });
+  }
+
+  region(title: string, outPath: string, rect: { x: number; y: number; width: number; height: number }): Promise<WindowCapture> {
+    return this.request({
+      cmd: "region",
+      title,
+      path: outPath,
+      x: String(Math.round(rect.x)),
+      y: String(Math.round(rect.y)),
+      width: String(Math.round(rect.width)),
+      height: String(Math.round(rect.height)),
+    }).then((parsed) => {
+      const result = parsed as WindowCapture & { ok?: boolean; error?: string };
+      if (!result.ok) throw new Error(result.error || "The saved region could not be captured.");
+      return result;
     });
   }
 

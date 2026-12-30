@@ -90,7 +90,7 @@ describe("home and office rumour table", () => {
     expect(byName["Somethin' fishy"]).toMatchObject({ description: "Clam chests, Pearlescent Amulets", rank: "B" });
     expect(byName["Sulphite!"]).toMatchObject({ description: "More rarity + hidden boss", rank: "A" });
     expect(byName["The last to fall"]).toMatchObject({ description: "Vorana boss", rank: "C" });
-    expect(byName["Wild roaming free"]).toMatchObject({ description: "Lush Isle, experience/Beyond/hoards", rank: "C" });
+    expect(byName["Wild roaming free"]).toMatchObject({ description: "More experience, Coalesced Corruption, totems", rank: "C" });
   });
 });
 

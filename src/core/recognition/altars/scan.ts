@@ -1,4 +1,5 @@
 import { DisplayCurrency, sanitizeDisplayCurrency, trendMark } from "../../prices/displayCurrency.js";
+import { layoutRitualBadges, ritualBadgeSizePx } from "./badgeLayout.js";
 import { PriceLine } from "../../prices/types.js";
 import { decodeImage, Raster, Rect } from "../image.js";
 import { formatMatchedPrice, PriceEnd, ratesForLines } from "../matchPrice.js";
@@ -40,7 +41,6 @@ export interface RitualBadge {
   box: Rect;
   anchor: { x: number; y: number };
   placement: "bottom";
-  fitWidth: number;
 }
 
 export interface RitualScanResult {
@@ -133,7 +133,17 @@ export async function scanRitualImage(bytes: Buffer, options: RitualScanOptions)
     }
   }
 
-  items.sort((a, b) => a.row - b.row || a.column - b.column);
+  const order = items.map((_, index) => index).sort((a, b) => items[a].row - items[b].row || items[a].column - items[b].column);
+  const orderedItems = order.map((index) => items[index]);
+  const orderedBadges = order.map((index) => badges[index]);
+  items.length = 0;
+  badges.length = 0;
+  items.push(...orderedItems);
+  badges.push(...orderedBadges);
+  const placed = layoutRitualBadges(badges, { width: image.width, height: image.height });
+  for (let index = 0; index < badges.length; index++) {
+    badges[index].anchor = { x: placed[index].x, y: placed[index].y };
+  }
   return {
     found: true,
     status: items.length ? null : "No rewards on the Ritual Favours grid",
@@ -338,7 +348,7 @@ async function priceProposal(
     item.priceText = NO_DATA_LABEL;
     return {
       item,
-      badge: makeBadge(item, NO_DATA_LABEL, "plain", null, null, null, ritualBadgeSize(grid), "no-data", image),
+      badge: makeBadge(item, NO_DATA_LABEL, "plain", null, null, null, 13, "no-data", image),
     };
   }
   const range = priced.length > 1 && priceSpread(priced);
@@ -357,6 +367,8 @@ async function priceProposal(
   }
   item.priceText = formatted.text;
   const single = !range;
+  const chaos = single && priced[0].chaosValue != null ? priced[0].chaosValue * quantity : null;
+  const divine = single && priced[0].divineValue != null ? priced[0].divineValue * quantity : null;
   return {
     item,
     badge: makeBadge(
@@ -366,7 +378,7 @@ async function priceProposal(
       formatted.low,
       formatted.high,
       single ? trendMark(priced[0].changePercent) : null,
-      ritualBadgeSize(grid),
+      single ? ritualBadgeSizePx(chaos, divine, rates.chaosPerDivine) : 13,
       null,
       image,
     ),
@@ -394,8 +406,8 @@ function closeIcons(
   return group;
 }
 
-function unsureBadge(item: RitualItem, grid: FavoursGrid, image: Raster): RitualBadge {
-  return makeBadge(item, "?", "plain", null, null, null, ritualBadgeSize(grid), null, image);
+function unsureBadge(item: RitualItem, _grid: FavoursGrid, image: Raster): RitualBadge {
+  return makeBadge(item, "?", "plain", null, null, null, 13, null, image);
 }
 
 function makeBadge(
@@ -426,13 +438,7 @@ function makeBadge(
       y: item.box.y + item.box.height - 1,
     },
     placement: "bottom",
-    fitWidth: Math.max(8, item.box.width - 2) / image.width,
   };
-}
-
-/** Ritual cells are small, so the larger Expedition size steps stay off. */
-function ritualBadgeSize(grid: FavoursGrid): number {
-  return Math.max(9, Math.min(13, Math.round(grid.cell * 0.2)));
 }
 
 function uniqueSizes(icons: CachedIcon[]): Array<{ width: number; height: number }> {

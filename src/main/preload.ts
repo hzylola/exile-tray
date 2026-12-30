@@ -15,6 +15,7 @@ contextBridge.exposeInMainWorld("exileTray", {
   checkForUpdates: () => ipcRenderer.invoke("updates:check"),
   openPluginsFolder: () => ipcRenderer.invoke("plugins:open-folder"),
   openDebuggingFolder: () => ipcRenderer.invoke("debug:open-folder"),
+  recalibrate: () => ipcRenderer.invoke("regions:recalibrate"),
   onState: (callback: (state: unknown) => void) => {
     ipcRenderer.on("state:update", (_event, state) => callback(state));
   },

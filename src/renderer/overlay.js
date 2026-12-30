@@ -15,11 +15,13 @@ window.exileOverlay.onUpdate((payload) => {
       pill.textContent = payload.status || "Runeshape panel not found";
       layer.appendChild(pill);
     }
+    const drawn = [];
     for (const badge of payload.badges || []) {
       const node = renderBadge(badge);
       layer.appendChild(node);
-      fitBottomBadge(node, badge);
+      drawn.push({ node, badge });
     }
+    separateBottomBadges(drawn);
   }
   const paintId = payload && payload.paintId;
   requestAnimationFrame(() => {
@@ -40,18 +42,16 @@ function renderBadge(badge) {
   const unsure = badge.placement === "bottom" && badge.priceText === "?";
   const label = !unsure && !badge.placeholder && (badge.label || badge.priceText === "No poe.ninja data" || badge.priceText === "Not tradeable" || badge.priceText === "?");
   const plain = badge.placeholder || label || unsure;
-  const sizePx = badge.placement === "bottom" ? (badge.sizePx || 11) : (range || plain ? 13 : (badge.sizePx || 13));
+  const sizePx = range || plain ? 13 : (badge.sizePx || 13);
   if (range) {
     const node = document.createElement("div");
     node.className = "gamble";
-    if (badge.placement === "bottom") node.style.fontSize = `${sizePx}px`;
-    node.appendChild(endBadge(badge.low, sizePx, badge.placement === "bottom"));
+    node.appendChild(endBadge(badge.low, sizePx, false));
     const dash = document.createElement("span");
     dash.className = "dash";
     dash.textContent = "–";
-    if (badge.placement === "bottom") dash.style.fontSize = `${sizePx}px`;
     node.appendChild(dash);
-    node.appendChild(endBadge(badge.high, sizePx, badge.placement === "bottom"));
+    node.appendChild(endBadge(badge.high, sizePx, false));
     if (badge.recommended) {
       node.classList.add("recommended");
       const star = document.createElement("span");
@@ -66,7 +66,6 @@ function renderBadge(badge) {
   if (unsure) {
     node.className = "badge placeholder";
     node.textContent = "?";
-    node.style.fontSize = `${sizePx}px`;
     anchor.appendChild(node);
     return anchor;
   }
@@ -74,7 +73,6 @@ function renderBadge(badge) {
     const kind = badge.label === "not-tradeable" || badge.priceText === "Not tradeable" ? "not-tradeable" : "no-data";
     node.className = `badge label label-${kind}${badge.recommended ? " recommended" : ""}`;
     node.textContent = kind === "not-tradeable" ? "Not tradeable" : "No poe.ninja data";
-    if (badge.placement === "bottom") node.style.fontSize = `${Math.max(8, sizePx - 1)}px`;
     if (badge.recommended) {
       const star = document.createElement("span");
       star.className = "star";
@@ -86,9 +84,8 @@ function renderBadge(badge) {
   }
   const tier = badge.tier && badge.tier !== "plain" ? ` tier-${badge.tier}` : "";
   const pending = badge.placeholder ? " placeholder" : "";
-  const size = badge.placement === "bottom" || sizePx === 13 ? "" : ` size-${sizePx}`;
+  const size = sizePx === 13 ? "" : ` size-${sizePx}`;
   node.className = `badge${tier}${pending}${size}${badge.recommended ? " recommended" : ""}${badge.rumour ? " rumour" : ""}`;
-  if (badge.placement === "bottom") node.style.fontSize = `${sizePx}px`;
   node.textContent = badge.placeholder ? "…" : badge.priceText;
   if (badge.recommended) {
     const star = document.createElement("span");
@@ -100,23 +97,48 @@ function renderBadge(badge) {
   if (!plain && badge.trend) {
     const mark = document.createElement("span");
     mark.className = `t ${badge.trend}`;
-    mark.style.fontSize = `${sizePx}px`;
     mark.textContent = badge.trend === "up" ? "▲" : badge.trend === "down" ? "▼" : "–";
     anchor.appendChild(mark);
   }
   return anchor;
 }
 
-function fitBottomBadge(anchor, badge) {
-  if (badge.placement !== "bottom" || !(badge.fitWidth > 0)) return;
+function separateBottomBadges(drawn) {
+  const bottoms = drawn.filter((entry) => entry.badge.placement === "bottom");
+  if (!bottoms.length) return;
   const apply = () => {
-    anchor.style.transform = "translate(-50%, calc(-100% - 1px))";
     const hostWidth = layer.clientWidth || window.innerWidth;
-    const limit = badge.fitWidth * hostWidth;
-    const width = Math.max(anchor.scrollWidth, anchor.getBoundingClientRect().width);
-    if (width > limit && limit > 8) {
-      anchor.style.transform = `translate(-50%, calc(-100% - 1px)) scale(${limit / width})`;
-      anchor.style.transformOrigin = "50% 100%";
+    const hostHeight = layer.clientHeight || window.innerHeight;
+    const boxes = bottoms.map((entry) => {
+      const rect = entry.node.getBoundingClientRect();
+      const host = layer.getBoundingClientRect();
+      return {
+        entry,
+        x: rect.left - host.left + rect.width / 2,
+        y: rect.bottom - host.top,
+        width: rect.width,
+        height: rect.height,
+      };
+    });
+    boxes.sort((a, b) => a.y - b.y || a.x - b.x);
+    for (let pass = 0; pass < 4; pass++) {
+      for (let i = 1; i < boxes.length; i++) {
+        const prev = boxes[i - 1];
+        const current = boxes[i];
+        if (Math.abs(prev.y - current.y) > Math.max(prev.height, current.height)) continue;
+        const overlap = prev.x + prev.width / 2 + 4 - (current.x - current.width / 2);
+        if (overlap <= 0) continue;
+        prev.x -= overlap / 2;
+        current.x += overlap / 2;
+      }
+      for (const box of boxes) {
+        const half = box.width / 2;
+        box.x = Math.min(hostWidth - half - 2, Math.max(half + 2, box.x));
+        box.y = Math.min(hostHeight - 2, Math.max(box.height + 2, box.y));
+        box.entry.node.style.left = `${(box.x / hostWidth) * 100}%`;
+        box.entry.node.style.top = `${(box.y / hostHeight) * 100}%`;
+        box.entry.node.style.transform = "translate(-50%, calc(-100% - 1px))";
+      }
     }
   };
   apply();

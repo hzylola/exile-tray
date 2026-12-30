@@ -30,9 +30,11 @@ import { recognizeRewardImage } from "../core/recognition/recognize.js";
 import { createTesseractEngine } from "../core/recognition/ocr.js";
 import { ScanProgress, ScanResult } from "../core/recognition/scan.js";
 import { applyRecommendation, recommendSettingsFrom } from "../core/applyRecommend.js";
-import { atlasPresent, classifyImageBytes, classifyRaster, nextWatchState, RouteDecision, WatchState, windowSignature } from "../core/router.js";
-import { cropRaster, decodeImage } from "../core/recognition/image.js";
-import { findLogbookTooltip, LogbookScanResult } from "../core/recognition/logbook.js";
+import { nextWatchState, RouteDecision, WatchState } from "../core/router.js";
+import { decodeImage, encodePng, strokeRect } from "../core/recognition/image.js";
+import { LogbookScanResult } from "../core/recognition/logbook.js";
+import { lockMatchesWindow, RegionLock, scaleRect } from "../core/regionLock.js";
+import { DrawnScan, expeditionDrawn, logbookDrawn, ritualDrawn, sameDrawnResult } from "../core/scanDraw.js";
 import { RitualScanResult } from "../core/recognition/altars/scan.js";
 import { cacheRitualIcons } from "../core/recognition/altars/iconCache.js";
 import { ScanSessionGate, workerMessageMatches } from "../core/scanSession.js";
@@ -61,6 +63,8 @@ let tray: Tray | null = null;
 let adapter: WindowsAdapter | null = null;
 let worker: ChildProcess | null = null;
 let scanWorker: ChildProcess | null = null;
+let watchWorker: ChildProcess | null = null;
+let watchRequestId = 0;
 let overlay: PriceOverlay | null = null;
 let plugins: PluginRuntime | null = null;
 let catalog: PluginCatalogService | null = null;
@@ -99,6 +103,13 @@ let lastAtlasCheck = 0;
 let lastAtlasSeenAt = 0;
 let autoOverlay = false;
 let lastDebugReport: string[] = [];
+let lastPollBlockMs = 0;
+let lastDrawBlockMs = 0;
+let regionLock: RegionLock | null = null;
+let lastDrawn: DrawnScan | null = null;
+let lastDrawnCapture: { x: number; y: number; width: number; height: number } | null = null;
+let lastDebugBadges: Array<{ anchor: { x: number; y: number }; priceText?: string; sizePx?: number }> = [];
+let forceFullDetect = false;
 let hotkeyError: string | null = null;
 let lastNotice = "";
 let hotkeyCaptureUsed = false;
@@ -685,7 +696,7 @@ async function handleHotkey(source: "expedition" | "altars" | "shared" | "auto" 
         const capture = await captureFocusedWindow(title, imagePath);
         const captureMs = Date.now() - captureStarted;
         const classifyStarted = Date.now();
-        const decision = classifyCapture(capture.path);
+        const decision = await classifyCapture(capture.path);
         const classifyMs = Date.now() - classifyStarted;
         activeRoute = decision.kind === "none" ? (source === "altars" ? "altars" : "expedition") : decision.kind;
         lastDebugReport = [
@@ -696,6 +707,9 @@ async function handleHotkey(source: "expedition" | "altars" | "shared" | "auto" 
           `source: ${source}`,
         ];
         if (source === "auto" && decision.kind === "none") return;
+        if (source === "auto" && decision.kind === "expedition" && !settings.runeshapeAutomatic) return;
+        if (source === "auto" && decision.kind === "logbook" && !settings.logbookAutomatic) return;
+        if (source === "auto" && decision.kind === "altars" && !settings.altarsAutomatic) return;
         if (decision.kind === "altars" && source === "expedition") activeRoute = "expedition";
         if ((decision.kind === "expedition" || decision.kind === "logbook") && source === "altars") activeRoute = "altars";
       }
@@ -756,6 +770,10 @@ function scanSessionIsCurrent(session: number | undefined): boolean {
 
 function showScanStatus(message: string, session = currentScanSession()): void {
   if (!scanSessions.canDraw(session)) return;
+  if (autoOverlay) {
+    logEvent(`automatic scan stayed silent: ${message}`);
+    return;
+  }
   overlay?.showStatus(message, settings.overlayTimeoutSeconds);
   startEscapePoll();
 }
@@ -887,37 +905,34 @@ function scanCapturePath(session: number): string {
   return join(tmpdir(), `exile-tray-scan-${process.pid}-${session}.png`);
 }
 
-function classifyCapture(imagePath: string): RouteDecision {
+async function classifyCapture(imagePath: string): Promise<RouteDecision> {
   const probePath = `${imagePath}.probe.png`;
   const source = existsSync(probePath) ? probePath : imagePath;
   try {
-    return holdAtlas(classifyImageBytes(readFileSync(source)), readFileSync(source));
+    const watched = await watchInWorker(source, "watch");
+    return watched.decision;
   } finally {
     removeCaptureFile(probePath);
   }
 }
 
-/** Keep Atlas true for a few seconds after it was last seen, so a tooltip that covers WORLD still routes to Logbook. */
-function holdAtlas(decision: RouteDecision, bytes: Buffer): RouteDecision {
-  if (decision.atlas || decision.kind === "logbook") {
-    lastAtlasSeenAt = Date.now();
-    return decision;
+function saveOverlayShot(imagePath: string, overlayPath: string, kind: string): void {
+  const image = decodeImage(readFileSync(imagePath));
+  const badges = lastDebugBadges;
+  for (const badge of badges) {
+    const width = Math.max(24, Math.round((badge.priceText?.length ?? 4) * (badge.sizePx ?? 13) * 0.62));
+    const height = Math.max(16, (badge.sizePx ?? 13) + 8);
+    strokeRect(image, {
+      x: Math.round(badge.anchor.x - width / 2),
+      y: Math.round(badge.anchor.y - height),
+      width,
+      height,
+    }, [240, 193, 74], 2);
   }
-  if (decision.kind !== "none" || Date.now() - lastAtlasSeenAt > 6000) return decision;
-  const image = decodeImage(bytes);
-  if (image.width / Math.max(1, image.height) >= 3) {
-    const half = Math.floor(image.width / 2);
-    const left = cropRaster(image, { x: 0, y: 0, width: half, height: image.height });
-    const right = cropRaster(image, { x: half, y: 0, width: image.width - half, height: image.height });
-    if (findLogbookTooltip(left) || findLogbookTooltip(right)) {
-      return { kind: "logbook", atlas: true, elapsedMs: decision.elapsedMs, reason: "Uncharted Waters tooltip" };
-    }
-    return decision;
+  if (!badges.length && regionLock?.kind === kind) {
+    strokeRect(image, regionLock.rect, [120, 180, 240], 2);
   }
-  if (findLogbookTooltip(image)) {
-    return { kind: "logbook", atlas: true, elapsedMs: decision.elapsedMs, reason: "Uncharted Waters tooltip" };
-  }
-  return decision;
+  writeFileSync(overlayPath, encodePng(image));
 }
 
 function removeCaptureFile(imagePath: string): void {
@@ -1031,6 +1046,7 @@ function logbookInWorker(imagePath: string, session: number): Promise<LogbookSca
 
 async function watchGameScreen(): Promise<void> {
   if (watchBusy || scanLive || process.platform !== "win32" || !windowsHost) return;
+  const blockStarted = performance.now();
   const title = adapter?.snapshot().foregroundTitle ?? "";
   if (title !== "Path of Exile 2") {
     if (watchState.showing) {
@@ -1038,42 +1054,184 @@ async function watchGameScreen(): Promise<void> {
       if (!watchState.showing) {
         overlay?.hide();
         stopEscapePoll();
+        lastDrawn = null;
       }
     }
+    lastPollBlockMs = performance.now() - blockStarted;
     return;
   }
-  const expeditionAuto = settings.expeditionAutomatic && pluginOn("z-trade-expedition");
+  const runeshapeAuto = settings.runeshapeAutomatic && pluginOn("z-trade-expedition");
+  const logbookAuto = settings.logbookAutomatic && pluginOn("z-trade-expedition");
   const altarsAuto = settings.altarsAutomatic && pluginOn("z-trade-altars");
-  if (!expeditionAuto && !altarsAuto) return;
+  if (!runeshapeAuto && !logbookAuto && !altarsAuto) {
+    lastPollBlockMs = performance.now() - blockStarted;
+    return;
+  }
   watchBusy = true;
+  lastPollBlockMs = performance.now() - blockStarted;
   const started = Date.now();
   try {
+    const metricsReady = regionLock && !forceFullDetect;
+    if (metricsReady && regionLock) {
+      const regionPath = join(tmpdir(), `exile-tray-region-${process.pid}.png`);
+      const captured = await windowsHost.region(title, regionPath, regionLock.rect);
+      const metrics = {
+        windowWidth: captured.width,
+        windowHeight: captured.height,
+        dpiScale: captured.dpiScale ?? 1,
+      };
+      if (!lockMatchesWindow(regionLock, metrics)) {
+        regionLock = null;
+        forceFullDetect = true;
+      } else {
+        const checked = await watchInWorker(regionPath, "region", regionLock.kind);
+        removeCaptureFile(regionPath);
+        if (checked.matches && checked.hash === watchState.lastHash && watchState.showing) {
+          lastDebugReport = [`watchMs: ${Date.now() - started}`, `route: ${regionLock.kind}`, `region: unchanged`, `mainThreadPollMs: ${lastPollBlockMs.toFixed(2)}`];
+          return;
+        }
+        if (!checked.matches) {
+          regionLock = null;
+          forceFullDetect = true;
+        } else {
+          watchState = { ...watchState, lastHash: checked.hash, showing: true };
+          await handleHotkey("auto");
+          return;
+        }
+      }
+      removeCaptureFile(regionPath);
+    }
     const probePath = join(tmpdir(), `exile-tray-probe-${process.pid}.png`);
-    await windowsHost.probe(title, probePath, 640);
-    const probeBytes = readFileSync(probePath);
-    const image = decodeImage(probeBytes);
+    const probe = await windowsHost.probe(title, probePath, 640);
+    const watched = await watchInWorker(probePath, "watch");
     removeCaptureFile(probePath);
-    const decision = holdAtlas(classifyRaster(image), probeBytes);
-    const atlasThrottled = decision.atlas && decision.kind !== "logbook" && watchState.lastKind !== "logbook" && Date.now() - lastAtlasCheck < 1000;
-    if (atlasThrottled) return;
-    if (decision.atlas) lastAtlasCheck = Date.now();
-    const hash = windowSignature(image, decision.kind);
-    const allowed = decision.kind === "altars" ? altarsAuto : decision.kind === "expedition" || decision.kind === "logbook" ? expeditionAuto : true;
-    const next = nextWatchState(watchState, allowed ? decision : { ...decision, kind: "none" }, hash);
+    const decision = watched.decision;
+    const allowed = decision.kind === "altars" ? altarsAuto
+      : decision.kind === "expedition" ? runeshapeAuto
+      : decision.kind === "logbook" ? logbookAuto
+      : true;
+    const next = nextWatchState(watchState, allowed ? decision : { ...decision, kind: "none", reason: "Automatic target is off" }, watched.hash);
     watchState = next;
-    lastDebugReport = [`watchMs: ${Date.now() - started}`, `route: ${decision.kind}`, `classifyMs: ${decision.elapsedMs}`];
+    lastDebugReport = [
+      `watchMs: ${Date.now() - started}`,
+      `route: ${decision.kind}`,
+      `classifyMs: ${watched.elapsedMs}`,
+      `mainThreadPollMs: ${lastPollBlockMs.toFixed(2)}`,
+    ];
+    if (watched.region && decision.kind !== "none" && allowed) {
+      regionLock = {
+        kind: decision.kind,
+        rect: scaleRect(watched.region, { width: watched.width, height: watched.height }, { width: probe.width, height: probe.height }),
+        captureWidth: probe.width,
+        captureHeight: probe.height,
+        windowWidth: probe.width,
+        windowHeight: probe.height,
+        dpiScale: probe.dpiScale ?? 1,
+      };
+      saveRegionLock();
+    }
+    forceFullDetect = false;
     if (next.action === "hide") {
       overlay?.hide();
       stopEscapePoll();
+      lastDrawn = null;
       return;
     }
     if (next.action === "scan") await handleHotkey("auto");
-  } catch {
-    // A missed probe must not interrupt the tray.
+  } catch (error) {
+    logEvent(`watch missed ${error instanceof Error ? error.message : String(error)}`);
   } finally {
     removeCaptureFile(join(tmpdir(), `exile-tray-probe-${process.pid}.png`));
+    removeCaptureFile(join(tmpdir(), `exile-tray-region-${process.pid}.png`));
     watchBusy = false;
   }
+}
+
+function regionLockPath(): string {
+  return join(dataDir(), "region-lock.json");
+}
+
+function saveRegionLock(): void {
+  try {
+    if (!regionLock) {
+      unlinkSync(regionLockPath());
+      return;
+    }
+    writeFileSync(regionLockPath(), JSON.stringify(regionLock), "utf8");
+  } catch {
+    // A missing lock only means the next check does a full detection.
+  }
+}
+
+function loadRegionLock(): void {
+  try {
+    regionLock = JSON.parse(readFileSync(regionLockPath(), "utf8")) as RegionLock;
+  } catch {
+    regionLock = null;
+  }
+}
+
+function recalibrateRegions(): void {
+  regionLock = null;
+  forceFullDetect = true;
+  lastDrawn = null;
+  watchState = { misses: 0, lastHash: null, lastKind: "none", showing: false };
+  saveRegionLock();
+  logEvent("recalibrated saved screen regions");
+}
+
+interface WatchReply {
+  decision: RouteDecision;
+  hash: string;
+  region: { x: number; y: number; width: number; height: number } | null;
+  width: number;
+  height: number;
+  elapsedMs: number;
+  matches: boolean;
+}
+
+function startWatchWorker(): void {
+  if (watchWorker) return;
+  watchWorker = fork(join(__dirname, "watchWorker.js"), [], {
+    stdio: ["ignore", "ignore", "ignore", "ipc"],
+    env: { ...process.env, ELECTRON_RUN_AS_NODE: "1", EXILE_APP_ROOT: app.getAppPath() },
+  });
+  watchWorker.on("exit", () => {
+    watchWorker = null;
+  });
+}
+
+function watchInWorker(imagePath: string, type: "watch" | "region", kind?: string): Promise<WatchReply> {
+  startWatchWorker();
+  const child = watchWorker;
+  if (!child) return Promise.reject(new Error("The screen worker is not running."));
+  const requestId = ++watchRequestId;
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      child.off("message", onMessage);
+      reject(new Error("The screen check timed out."));
+    }, 4000);
+    const onMessage = (message: { type?: string; requestId?: number; decision?: RouteDecision; hash?: string; region?: WatchReply["region"]; width?: number; height?: number; elapsedMs?: number; matches?: boolean; message?: string }) => {
+      if (message.requestId !== requestId) return;
+      child.off("message", onMessage);
+      clearTimeout(timer);
+      if (message.type === "watch-error") {
+        reject(new Error(message.message || "The screen check failed."));
+        return;
+      }
+      resolve({
+        decision: message.decision ?? { kind: "none", atlas: false, elapsedMs: 0, reason: "No decision" },
+        hash: message.hash ?? "",
+        region: message.region ?? null,
+        width: message.width ?? 1,
+        height: message.height ?? 1,
+        elapsedMs: message.elapsedMs ?? 0,
+        matches: message.matches !== false,
+      });
+    };
+    child.on("message", onMessage);
+    child.send({ type, requestId, imagePath, kind });
+  });
 }
 
 async function handleDebugShot(): Promise<void> {
@@ -1082,6 +1240,7 @@ async function handleDebugShot(): Promise<void> {
   if (title !== "Path of Exile 2") return;
   const session = beginScanSession();
   hotkeyActive = true;
+  lastDebugBadges = [];
   const folder = join(dataDir(), "debugging");
   mkdirSync(folder, { recursive: true });
   const stamp = new Date().toISOString().replace(/[:.]/g, "-");
@@ -1093,23 +1252,35 @@ async function handleDebugShot(): Promise<void> {
     const capture = await captureFocusedWindow(title, imagePath);
     timings.push(`captureMs: ${Date.now() - captureStarted}`);
     const classifyStarted = Date.now();
-    const decision: RouteDecision = classifyCapture(capture.path);
+    const decision: RouteDecision = await classifyCapture(capture.path);
     timings.push(`classifyMs: ${Date.now() - classifyStarted}`, `route: ${decision.kind}`, `reason: ${decision.reason}`);
     const scanStarted = Date.now();
     if (decision.kind === "logbook") {
       const scan = await logbookInWorker(capture.path, session);
+      lastDebugBadges = scan.badges;
       timings.push(`plugin: z-trade-expedition`, `ocrMs: ${scan.timings.ocrMs}`, `detectMs: ${scan.timings.detectMs}`, `rows: ${scan.rows.map((row) => row.name).join(", ") || "none"}`);
       if (!scan.found) timings.push(`failed: ${scan.status}`);
     } else if (decision.kind === "altars") {
       const scan = await ritualInWorker(capture.path, prices?.poe2?.lines ?? [], settings.displayCurrency, session);
+      lastDebugBadges = scan.badges;
       timings.push(`plugin: z-trade-altars`, `scanMs: ${scan.elapsedMs}`, `items: ${scan.items.length}`);
       if (!scan.found) timings.push(`failed: ${scan.status}`);
     } else {
       const scan = await scanInWorker(capture.path, prices?.poe2?.lines ?? [], settings.displayCurrency, session);
+      lastDebugBadges = scan.badges;
       timings.push(`plugin: z-trade-expedition`, `detectMs: ${scan.timings.detectMs}`, `ocrMs: ${scan.timings.rowOcrMs}`, `priceLookupMs: ${scan.timings.matchMs}`, `rows: ${scan.rows.map((row) => row.cleaned).join(" | ") || "none"}`);
       if (!scan.found) timings.push(`failed: ${scan.status ?? scan.failureStage ?? "panel not found"}`);
     }
-    timings.push(`scanMs: ${Date.now() - scanStarted}`, `renderMs: 0`, `render: state shot saves the report without drawing the overlay`);
+    const overlayPath = imagePath.replace(/\.png$/i, "-overlay.png");
+    saveOverlayShot(imagePath, overlayPath, decision.kind);
+    timings.push(
+      `scanMs: ${Date.now() - scanStarted}`,
+      `renderMs: 0`,
+      `overlay: ${overlayPath}`,
+      `mainThreadPollMs: ${lastPollBlockMs.toFixed(2)}`,
+      `mainThreadDrawMs: ${lastDrawBlockMs.toFixed(2)}`,
+      ...lastDebugReport,
+    );
   } catch (error) {
     timings.push(`failed: ${error instanceof Error ? error.message : String(error)}`);
   }
@@ -1245,8 +1416,6 @@ async function readDismissKeys(script: string): Promise<{ escape: boolean; left:
 async function captureFocusedWindow(title: string, imagePath: string) {
   const epoch = currentScanSession() ?? scanEpoch;
   if (!scanSessions.canDraw(epoch)) throw new Error("The previous reward scan was abandoned.");
-  await overlay?.hideForCapture();
-  if (!scanSessions.canDraw(epoch)) throw new Error("The previous reward scan was abandoned.");
   try {
     let capture;
     if (windowsHost) {
@@ -1260,7 +1429,7 @@ async function captureFocusedWindow(title: string, imagePath: string) {
     capture = capture ?? await captureGameWindow(captureScriptPath(app.getAppPath()), title, imagePath);
     if (!scanSessions.canDraw(epoch)) throw new Error("The previous reward scan was abandoned.");
     activeCapture = capture;
-    overlay?.showScanning(capture);
+    if (!autoOverlay) overlay?.showScanning(capture);
     startEscapePoll();
     return capture;
   } catch (error) {
@@ -1476,11 +1645,35 @@ function makePluginHost(pluginId: string, setTray: (items: TrayMenuItem[]) => vo
       showScan(capture, scan) {
         if (!scanSessionIsCurrent(currentScanSession()) || scanDismissed) return;
         const result = scan as ScanResult;
+        const ritual = scan as RitualScanResult;
         const rumourScan = Boolean(result?.badges?.some((badge) => (badge as { rumour?: boolean }).rumour));
+        const ritualScan = Array.isArray(ritual?.items) && !result?.rows;
         const priced = result?.rows && result?.badges && !rumourScan
           ? applyRecommendation(result, prices?.poe2?.lines ?? [], recommendSettingsFrom(settings))
           : result;
+        const drawn = ritualScan
+          ? ritualDrawn(ritual.items ?? [])
+          : rumourScan
+            ? logbookDrawn((result as unknown as LogbookScanResult).rows ?? [])
+            : expeditionDrawn(priced.rows ?? [], priced.badges ?? []);
+        if (ritualScan) {
+          drawn.rows = drawn.rows.map((row, index) => `${row}|${Math.round(ritual.badges[index]?.anchor.y ?? 0)}`);
+        } else if (rumourScan) {
+          drawn.rows = drawn.rows.map((row, index) => `${row}|${Math.round(result.badges[index]?.anchor.y ?? 0)}`);
+        }
+        if (autoOverlay && sameDrawnResult(lastDrawn, drawn) && lastDrawnCapture
+          && lastDrawnCapture.x === capture.x && lastDrawnCapture.y === capture.y
+          && lastDrawnCapture.width === capture.width && lastDrawnCapture.height === capture.height) {
+          return;
+        }
+        if (autoOverlay && !priced.found) {
+          logEvent(`automatic scan stayed silent: ${priced.status ?? "not found"}`);
+          return;
+        }
         overlay?.show(capture, priced, autoOverlay ? 0 : settings.overlayTimeoutSeconds);
+        lastDrawBlockMs = overlay?.lastDrawBlockMs ?? 0;
+        lastDrawn = drawn;
+        lastDrawnCapture = { x: capture.x, y: capture.y, width: capture.width, height: capture.height };
         startEscapePoll();
       },
       showStatus(message) {
@@ -1588,6 +1781,10 @@ async function syncCatalogPlugins(): Promise<void> {
 
 function registerIpc(): void {
   ipcMain.handle("state:get", () => publicState());
+  ipcMain.handle("regions:recalibrate", () => {
+    recalibrateRegions();
+    return { ok: true };
+  });
   ipcMain.handle("settings:save", (_event, incoming: Partial<AppSettings>) => {
     for (const key of ["hotkey", "altarsHotkey", "debugHotkey"] as const) {
       if (incoming[key] == null) continue;
@@ -1752,6 +1949,8 @@ if (!gotLock) {
       windowsHost.start();
     }
     startScanWorker();
+    startWatchWorker();
+    loadRegionLock();
     applyLoginItem();
     await startPlugins();
     startWorker();
@@ -1772,6 +1971,7 @@ app.on("will-quit", () => {
   adapter?.stop();
   worker?.kill();
   scanWorker?.kill();
+  watchWorker?.kill();
   overlay?.destroy();
   stopEscapePoll();
   windowsHost?.stop();

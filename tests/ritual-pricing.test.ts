@@ -73,12 +73,12 @@ describe("Ritual unique pricing", () => {
     const renderer = readFileSync(join(__dirname, "../src/renderer/overlay.js"), "utf8");
     const css = readFileSync(join(__dirname, "../src/renderer/overlay.css"), "utf8");
     expect(scan).toContain('placement: "bottom"');
-    expect(scan).toContain("ritualBadgeSize");
-    expect(scan).not.toContain("badgeFontPx");
+    expect(scan).toContain("ritualBadgeSizePx");
+    expect(scan).toContain("layoutRitualBadges");
     expect(overlay).toContain("placement:");
-    expect(overlay).toContain("fitWidth:");
     expect(renderer).toContain('badge.placement === "bottom"');
-    expect(renderer).toContain("fitBottomBadge");
+    expect(renderer).toContain("separateBottomBadges");
+    expect(renderer).not.toContain("scale(");
     expect(css).toContain(".anchor.bottom");
     expect(css).toContain("#b04cff");
   });

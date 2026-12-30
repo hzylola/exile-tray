@@ -10,6 +10,8 @@ export interface OptionsDraft {
   debugHotkey: string;
   debugShot: boolean;
   expeditionAutomatic: boolean;
+  runeshapeAutomatic: boolean;
+  logbookAutomatic: boolean;
   altarsAutomatic: boolean;
   ninjaBaseUrl: string;
   contact: string;
@@ -46,6 +48,8 @@ export function draftFromSettings(settings: {
   debugHotkey?: string;
   debugShot?: boolean;
   expeditionAutomatic?: boolean;
+  runeshapeAutomatic?: boolean;
+  logbookAutomatic?: boolean;
   altarsAutomatic?: boolean;
   ninjaBaseUrl?: string;
   contact?: string;
@@ -71,6 +75,8 @@ export function draftFromSettings(settings: {
     debugHotkey: settings.debugHotkey ?? "Alt+W",
     debugShot: Boolean(settings.debugShot),
     expeditionAutomatic: settings.expeditionAutomatic !== false,
+    runeshapeAutomatic: settings.runeshapeAutomatic !== false,
+    logbookAutomatic: settings.logbookAutomatic !== false,
     altarsAutomatic: settings.altarsAutomatic !== false,
     ninjaBaseUrl: settings.ninjaBaseUrl ?? "",
     contact: settings.contact ?? "",

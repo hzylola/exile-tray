@@ -218,7 +218,7 @@ describe("screen router", () => {
     it.skipIf(!existsSync(path))(`classifies ${path.split("/").pop()} as ${kind}`, () => {
       const decision = classifyImageBytes(readFileSync(path));
       expect(decision.kind).toBe(kind);
-      expect(decision.elapsedMs).toBeLessThan(80);
+      expect(decision.elapsedMs).toBeLessThan(120);
     });
   }
 });

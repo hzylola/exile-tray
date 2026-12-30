@@ -341,7 +341,9 @@ function readOptionsForm() {
     altarsHotkey: base.altarsHotkey || "Ctrl+Shift+R",
     debugHotkey: base.debugHotkey || "Alt+W",
     debugShot: checked("debug-shot", base.debugShot),
-    expeditionAutomatic: checked("expedition-auto", base.expeditionAutomatic),
+    expeditionAutomatic: checked("runeshape-auto", base.runeshapeAutomatic) || checked("logbook-auto", base.logbookAutomatic),
+    runeshapeAutomatic: checked("runeshape-auto", base.runeshapeAutomatic),
+    logbookAutomatic: checked("logbook-auto", base.logbookAutomatic),
     altarsAutomatic: checked("altars-auto", base.altarsAutomatic),
     ninjaBaseUrl: value("ninja-url", base.ninjaBaseUrl),
     contact: value("contact", base.contact),
@@ -528,8 +530,10 @@ function expeditionPaneHtml(draft) {
         <button type="button" id="hotkey-reset">Reset to default</button>
         <span class="muted">Click to record a new key</span>
       </div>
-      <label class="switch"><input id="expedition-auto" type="checkbox" ${draft.expeditionAutomatic ? "checked" : ""} /> Automatic mode</label>
-      <p class="muted">Default hotkey is Ctrl+Shift+Q. The hotkey is active only while a game window is focused. Automatic mode is on by default and still uses the same one-capture scan.</p>
+      <label class="switch"><input id="runeshape-auto" type="checkbox" ${draft.runeshapeAutomatic ? "checked" : ""} /> Automatic: Runeshape rewards</label>
+      <label class="switch"><input id="logbook-auto" type="checkbox" ${draft.logbookAutomatic ? "checked" : ""} /> Automatic: Uncharted Waters</label>
+      <div class="row"><button type="button" id="recalibrate">Recalibrate</button><span class="muted">Forget the saved panel, grid, and tooltip regions and detect them again.</span></div>
+      <p class="muted">Default hotkey is Ctrl+Shift+Q. The hotkey is active only while a game window is focused. Both automatic checks are on by default.</p>
       <p id="hotkey-status" class="${hotkeyStatusError ? "bad" : "good"}">${escapeHtml(hotkeyStatusError || hotkeyMessage || state.hotkeyError || "")}</p>
     </div>
     <div class="card">
@@ -649,6 +653,7 @@ function bindOptionsPane(root) {
   root.querySelector("#open-plugins")?.addEventListener("click", () => api.openPluginsFolder());
   root.querySelector("#check-updates")?.addEventListener("click", () => api.checkForUpdates());
   root.querySelector("#open-debug")?.addEventListener("click", () => api.openDebuggingFolder());
+  root.querySelector("#recalibrate")?.addEventListener("click", () => api.recalibrate());
   root.querySelector("#reset-recommend")?.addEventListener("click", () => {
     const defaults = defaultRecommendSettings();
     const draft = readOptionsForm();
@@ -899,7 +904,9 @@ async function saveOptions() {
     altarsHotkey: draft.altarsHotkey,
     debugHotkey: draft.debugHotkey,
     debugShot: draft.debugShot,
-    expeditionAutomatic: draft.expeditionAutomatic,
+    expeditionAutomatic: draft.runeshapeAutomatic || draft.logbookAutomatic,
+    runeshapeAutomatic: draft.runeshapeAutomatic,
+    logbookAutomatic: draft.logbookAutomatic,
     altarsAutomatic: draft.altarsAutomatic,
     recommendRules: draft.recommendRules,
     gambleOrder: draft.gambleOrder,

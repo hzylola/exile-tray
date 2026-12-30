@@ -15,7 +15,10 @@ public class ExileTrayHost {
   [DllImport("user32.dll")] public static extern short GetAsyncKeyState(int vKey);
   [DllImport("user32.dll")] public static extern IntPtr GetDC(IntPtr hWnd);
   [DllImport("user32.dll")] public static extern int ReleaseDC(IntPtr hWnd, IntPtr hDC);
+  [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr hWnd, IntPtr hdcBlt, uint nFlags);
   [DllImport("gdi32.dll")] public static extern bool StretchBlt(IntPtr hdcDest, int xDest, int yDest, int wDest, int hDest, IntPtr hdcSrc, int xSrc, int ySrc, int wSrc, int hSrc, int rop);
+  [DllImport("gdi32.dll")] public static extern bool BitBlt(IntPtr hdcDest, int xDest, int yDest, int wDest, int hDest, IntPtr hdcSrc, int xSrc, int ySrc, int rop);
   [DllImport("gdi32.dll")] public static extern int SetStretchBltMode(IntPtr hdc, int mode);
   public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
   public struct POINT { public int X; public int Y; }
@@ -64,7 +67,18 @@ function Capture-Window([string]$titleWanted, [string]$outPath) {
   $bitmap = New-Object System.Drawing.Bitmap $width, $height
   $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
   try {
-    $graphics.CopyFromScreen($origin.X, $origin.Y, 0, 0, (New-Object System.Drawing.Size $width, $height))
+    # PrintWindow reads the game window itself, so the click-through overlay is
+    # not in the capture and the desktop compositor is not stalled.
+    $hdc = $graphics.GetHdc()
+    $printed = $false
+    try {
+      $printed = [ExileTrayHost]::PrintWindow($hwnd, $hdc, 3)
+    } finally {
+      $graphics.ReleaseHdc($hdc)
+    }
+    if (-not $printed -or (Test-BlankBitmap $bitmap)) {
+      $graphics.CopyFromScreen($origin.X, $origin.Y, 0, 0, (New-Object System.Drawing.Size $width, $height))
+    }
     $bitmap.Save($outPath, [System.Drawing.Imaging.ImageFormat]::Png)
     $probePath = "$outPath.probe.png"
     $smallWidth = [Math]::Min(640, $width)
@@ -90,6 +104,90 @@ function Capture-Window([string]$titleWanted, [string]$outPath) {
     y = $origin.Y
     width = $width
     height = $height
+    dpiScale = (Get-DpiScale $hwnd)
+    physical = $true
+    path = $outPath
+  }
+}
+
+function Get-DpiScale([IntPtr]$hwnd) {
+  $dpi = 96
+  try { $dpi = [ExileTrayHost]::GetDpiForWindow($hwnd) } catch { $dpi = 96 }
+  if ($dpi -lt 48) { $dpi = 96 }
+  return [Math]::Round($dpi / 96, 3)
+}
+
+function Test-BlankBitmap($bitmap) {
+  $hits = 0
+  $samples = 0
+  for ($y = 0; $y -lt $bitmap.Height; $y += [Math]::Max(1, [int]($bitmap.Height / 8))) {
+    for ($x = 0; $x -lt $bitmap.Width; $x += [Math]::Max(1, [int]($bitmap.Width / 8))) {
+      $pixel = $bitmap.GetPixel($x, $y)
+      $samples += 1
+      if (($pixel.R + $pixel.G + $pixel.B) -gt 12) { $hits += 1 }
+    }
+  }
+  return $samples -gt 0 -and $hits -eq 0
+}
+
+function Capture-Region([string]$titleWanted, [string]$outPath, [int]$x, [int]$y, [int]$width, [int]$height) {
+  $hwnd = [ExileTrayHost]::GetForegroundWindow()
+  $sb = New-Object System.Text.StringBuilder 512
+  [void][ExileTrayHost]::GetWindowText($hwnd, $sb, $sb.Capacity)
+  $title = $sb.ToString()
+  if ($title -ne $titleWanted) {
+    return @{ ok = $false; error = "The game window is not focused." }
+  }
+  $client = New-Object ExileTrayHost+RECT
+  [void][ExileTrayHost]::GetClientRect($hwnd, [ref]$client)
+  $origin = New-Object ExileTrayHost+POINT
+  $origin.X = 0
+  $origin.Y = 0
+  [void][ExileTrayHost]::ClientToScreen($hwnd, [ref]$origin)
+  $clientWidth = $client.Right - $client.Left
+  $clientHeight = $client.Bottom - $client.Top
+  if ($x -lt 0 -or $y -lt 0 -or $width -lt 8 -or $height -lt 8 -or ($x + $width) -gt $clientWidth -or ($y + $height) -gt $clientHeight) {
+    return @{ ok = $false; error = "The saved region is outside the game window." }
+  }
+  $full = New-Object System.Drawing.Bitmap $clientWidth, $clientHeight
+  $fullGraphics = [System.Drawing.Graphics]::FromImage($full)
+  $hdc = $fullGraphics.GetHdc()
+  $printed = $false
+  try {
+    $printed = [ExileTrayHost]::PrintWindow($hwnd, $hdc, 3)
+  } finally {
+    $fullGraphics.ReleaseHdc($hdc)
+  }
+  $bitmap = New-Object System.Drawing.Bitmap $width, $height
+  $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
+  try {
+    if ($printed -and -not (Test-BlankBitmap $full)) {
+      $graphics.DrawImage($full, (New-Object System.Drawing.Rectangle 0, 0, $width, $height), (New-Object System.Drawing.Rectangle $x, $y, $width, $height), [System.Drawing.GraphicsUnit]::Pixel)
+    } else {
+      $hdcDest = $graphics.GetHdc()
+      $hdcSrc = [ExileTrayHost]::GetDC([IntPtr]::Zero)
+      try {
+        [void][ExileTrayHost]::BitBlt($hdcDest, 0, 0, $width, $height, $hdcSrc, ($origin.X + $x), ($origin.Y + $y), 0x00CC0020)
+      } finally {
+        $graphics.ReleaseHdc($hdcDest)
+        [void][ExileTrayHost]::ReleaseDC([IntPtr]::Zero, $hdcSrc)
+      }
+    }
+    $bitmap.Save($outPath, [System.Drawing.Imaging.ImageFormat]::Png)
+  } finally {
+    $graphics.Dispose()
+    $bitmap.Dispose()
+    $fullGraphics.Dispose()
+    $full.Dispose()
+  }
+  return @{
+    ok = $true
+    title = $title
+    x = $origin.X
+    y = $origin.Y
+    width = $clientWidth
+    height = $clientHeight
+    dpiScale = (Get-DpiScale $hwnd)
     physical = $true
     path = $outPath
   }
@@ -121,15 +219,33 @@ function Probe-Window([string]$titleWanted, [string]$outPath, [int]$maxWidth) {
   $smallHeight = [Math]::Max(1, [int][Math]::Round($height * $smallWidth / $width))
   $small = New-Object System.Drawing.Bitmap $smallWidth, $smallHeight
   $graphics = [System.Drawing.Graphics]::FromImage($small)
-  $hdcDest = $graphics.GetHdc()
-  $hdcSrc = [ExileTrayHost]::GetDC([IntPtr]::Zero)
+  $full = New-Object System.Drawing.Bitmap $width, $height
+  $fullGraphics = [System.Drawing.Graphics]::FromImage($full)
+  $hdc = $fullGraphics.GetHdc()
+  $printed = $false
   try {
-    [void][ExileTrayHost]::SetStretchBltMode($hdcDest, 4)
-    [void][ExileTrayHost]::StretchBlt($hdcDest, 0, 0, $smallWidth, $smallHeight, $hdcSrc, $origin.X, $origin.Y, $width, $height, 0x00CC0020)
+    $printed = [ExileTrayHost]::PrintWindow($hwnd, $hdc, 3)
   } finally {
-    $graphics.ReleaseHdc($hdcDest)
-    [void][ExileTrayHost]::ReleaseDC([IntPtr]::Zero, $hdcSrc)
+    $fullGraphics.ReleaseHdc($hdc)
+  }
+  try {
+    if ($printed -and -not (Test-BlankBitmap $full)) {
+      $graphics.DrawImage($full, 0, 0, $smallWidth, $smallHeight)
+    } else {
+      $hdcDest = $graphics.GetHdc()
+      $hdcSrc = [ExileTrayHost]::GetDC([IntPtr]::Zero)
+      try {
+        [void][ExileTrayHost]::SetStretchBltMode($hdcDest, 4)
+        [void][ExileTrayHost]::StretchBlt($hdcDest, 0, 0, $smallWidth, $smallHeight, $hdcSrc, $origin.X, $origin.Y, $width, $height, 0x00CC0020)
+      } finally {
+        $graphics.ReleaseHdc($hdcDest)
+        [void][ExileTrayHost]::ReleaseDC([IntPtr]::Zero, $hdcSrc)
+      }
+    }
+  } finally {
     $graphics.Dispose()
+    $fullGraphics.Dispose()
+    $full.Dispose()
   }
   try {
     $small.Save($outPath, [System.Drawing.Imaging.ImageFormat]::Png)
@@ -143,6 +259,7 @@ function Probe-Window([string]$titleWanted, [string]$outPath, [int]$maxWidth) {
     y = $origin.Y
     width = $width
     height = $height
+    dpiScale = (Get-DpiScale $hwnd)
     physical = $true
     path = $outPath
   }
@@ -170,6 +287,14 @@ while ($true) {
   if ($command.cmd -eq "capture") {
     try {
       Write-Json (Capture-Window ([string]$command.title) ([string]$command.path))
+    } catch {
+      Write-Json @{ ok = $false; error = $_.Exception.Message }
+    }
+    continue
+  }
+  if ($command.cmd -eq "region") {
+    try {
+      Write-Json (Capture-Region ([string]$command.title) ([string]$command.path) ([int]$command.x) ([int]$command.y) ([int]$command.width) ([int]$command.height))
     } catch {
       Write-Json @{ ok = $false; error = $_.Exception.Message }
     }

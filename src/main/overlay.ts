@@ -35,6 +35,9 @@ export class PriceOverlay {
   private hiddenHandler: (() => void) | null = null;
   private suppressHidden = false;
   private shown = false;
+  private nativeReady = false;
+  private placed: CaptureRect | null = null;
+  lastDrawBlockMs = 0;
   private sessionSource: () => number | null = () => null;
   private readonly paint = new OverlayPaintGate();
   private listening = false;
@@ -62,6 +65,8 @@ export class PriceOverlay {
   }
 
   async hideForCapture(): Promise<void> {
+    // Capture reads the game window, so the overlay can stay shown. Clear the
+    // badges only when a caller still asks for a clean frame.
     this.suppressHidden = true;
     const hadContent = this.shown;
     this.hide();
@@ -189,10 +194,12 @@ export class PriceOverlay {
   }
 
   private present(window: BrowserWindow, payload: Record<string, unknown>, kind: string): void {
+    const started = performance.now();
     this.shown = true;
     this.keepNativeShown(window);
     const paintId = this.paint.nextFrame();
     window.webContents.send("overlay:update", { ...payload, paintId });
+    this.lastDrawBlockMs = performance.now() - started;
     this.log(`show ${kind}`);
   }
 
@@ -227,12 +234,14 @@ export class PriceOverlay {
   }
 
   private keepNativeShown(window: BrowserWindow): void {
-    if (window.isDestroyed()) return;
+    if (window.isDestroyed() || this.nativeReady) return;
+    // Configure the overlay once. Later draws only send content over IPC.
     window.setIgnoreMouseEvents(true, { forward: true });
     window.setAlwaysOnTop(true, "screen-saver");
     window.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+    window.setFocusable(false);
     if (!window.isVisible()) window.showInactive();
-    window.moveTop();
+    this.nativeReady = true;
   }
 
   private ensureWindow(): BrowserWindow {
@@ -282,12 +291,17 @@ export class PriceOverlay {
       width: capture.width,
       height: capture.height,
     });
-    window.setBounds({
+    const next = {
       x: Math.round(dip.x),
       y: Math.round(dip.y),
       width: Math.round(dip.width),
       height: Math.round(dip.height),
-    });
+    };
+    if (this.placed && this.placed.x === next.x && this.placed.y === next.y && this.placed.width === next.width && this.placed.height === next.height) {
+      return;
+    }
+    this.placed = next;
+    window.setBounds(next);
   }
 
   private placeOnCursorDisplay(window: BrowserWindow): void {

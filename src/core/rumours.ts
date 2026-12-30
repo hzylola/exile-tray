@@ -8,8 +8,9 @@ export interface RumourEntry {
 }
 
 /**
- * Default island rumours. Ranks follow the ConquestCapped Expedition tier list
- * checked in December 2026. Descriptions use the short wording from the approved list.
+ * Default island rumours. Names and ranks follow the ConquestCapped Expedition
+ * tier list updated 12 December 2026, cross-checked with ExileWatch on 18 December 2026.
+ * Descriptions use that list's short wording.
  */
 export const DEFAULT_RUMOURS: RumourEntry[] = [
   { id: "fallen-stars", name: "Fallen stars", description: "Buffed Remnants, including a 10-rune", rank: "S" },
@@ -29,7 +30,7 @@ export const DEFAULT_RUMOURS: RumourEntry[] = [
   { id: "nothin-to-drink", name: "Nothin' to drink", description: "Oil derricks with big explosions", rank: "B" },
   { id: "all-that-glitters", name: "All that glitters", description: "Castaway, lots of gold", rank: "B" },
   { id: "the-last-to-fall", name: "The last to fall", description: "Vorana boss", rank: "C" },
-  { id: "wild-roaming-free", name: "Wild roaming free", description: "Lush Isle, experience/Beyond/hoards", rank: "C" },
+  { id: "wild-roaming-free", name: "Wild roaming free", description: "More experience, Coalesced Corruption, totems", rank: "C" },
   { id: "almost-paradise", name: "Almost paradise", description: "Untainted Paradise, more experience", rank: "C" },
   { id: "stardrinker", name: "Stardrinker", description: "Uhtred boss", rank: "D" },
 ];

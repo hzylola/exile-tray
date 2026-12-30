@@ -50,7 +50,8 @@ export function findLogbookTooltip(image: Raster): Rect | null {
   if (full.width < image.width * 0.05 || full.height < image.height * 0.10) return null;
   if (full.width > image.width * 0.22 || full.height > image.height * 0.55) return null;
   const aspect = full.width / Math.max(1, full.height);
-  if (aspect < 0.7 || aspect > 1.9) return null;
+  // A 640-wide probe can clip the tooltip foot and push the aspect just past 1.9.
+  if (aspect < 0.7 || aspect > 2.15) return null;
   if (medianLuma(image, full) > 190) return null;
   return full;
 }
@@ -131,13 +132,14 @@ export async function scanLogbookImage(
       timings: { detectMs, ocrMs, matchMs, totalMs: Date.now() - started },
     };
   }
-  const usedRows = rumourRowsForBadges(image, tooltip, matched.map((line) => line.box));
   const sizePx = rumourBadgeSizePx(image.height);
   const badgeWidth = Math.min(420, Math.max(200, Math.round(image.width * 0.16)));
-  const placed = placeRumourBadges(tooltip, usedRows, { width: image.width, height: image.height }, badgeWidth, sizePx + 10);
+  // Each row is that rumour's own OCR line box, so a missed line cannot shift the badges.
+  const lineRows = matched.map((line) => ({ y: line.box.y, height: Math.max(8, line.box.height) }));
+  const placedRows = placeRumourBadges(tooltip, lineRows, { width: image.width, height: image.height }, badgeWidth, sizePx + 10);
   const badges: LogbookBadge[] = matched.map((line, index) => {
     const entry = line.entry!;
-    const place = placed[index] ?? placed[placed.length - 1];
+    const place = placedRows[index];
     return {
       name: entry.name,
       quantity: 1,
@@ -196,8 +198,14 @@ async function recoverMissedRumours(
       width: Math.max(8, tooltip.width - 32),
       height: row.height + 20,
     };
-    const text = (await ocr.recognize(cropRaster(image, rect), "7")).replace(/\s+/g, " ").trim();
-    const entry = matchRumour(text, table);
+    const crop = cropRaster(image, rect);
+    let text = (await ocr.recognize(crop, "7")).replace(/\s+/g, " ").trim();
+    let entry = matchRumour(text, table);
+    if (!entry) {
+      // The script rumour line is often read as a single word by the line mode.
+      text = (await ocr.recognize(crop, "8")).replace(/\s+/g, " ").trim();
+      entry = matchRumour(text, table);
+    }
     if (!entry || matched.some((line) => line.entry?.id === entry.id)) continue;
     matched.push({
       raw: text,

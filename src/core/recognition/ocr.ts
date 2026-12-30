@@ -11,7 +11,7 @@ export interface OcrLine {
 }
 
 export interface OcrEngine {
-  recognize(image: Raster, psm: "6" | "7" | "11"): Promise<string>;
+  recognize(image: Raster, psm: "6" | "7" | "8" | "11"): Promise<string>;
   recognizeLines?(image: Raster, psm: "6" | "7" | "11"): Promise<OcrLine[]>;
 }
 

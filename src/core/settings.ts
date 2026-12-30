@@ -25,6 +25,8 @@ export interface AppSettings {
   debugHotkey: string;
   debugShot: boolean;
   expeditionAutomatic: boolean;
+  runeshapeAutomatic: boolean;
+  logbookAutomatic: boolean;
   altarsAutomatic: boolean;
   ninjaBaseUrl: string;
   contact: string;
@@ -51,6 +53,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   debugHotkey: DEFAULT_DEBUG_HOTKEY,
   debugShot: false,
   expeditionAutomatic: true,
+  runeshapeAutomatic: true,
+  logbookAutomatic: true,
   altarsAutomatic: true,
   ninjaBaseUrl: "https://poe.ninja",
   contact: "",
@@ -84,7 +88,8 @@ export function normalizeBaseUrl(url: string): string {
 }
 
 export function sanitizeSettings(input: Partial<AppSettings> | null | undefined): AppSettings {
-  const merged: AppSettings = { ...DEFAULT_SETTINGS, ...(input ?? {}) };
+  const source = input ?? {};
+  const merged: AppSettings = { ...DEFAULT_SETTINGS, ...source };
   const checked = validateHotkey(String(merged.hotkey ?? ""));
   const hotkey = checked.ok && checked.hotkey ? checked.hotkey : DEFAULT_HOTKEY;
   const altarsChecked = validateHotkey(String(merged.altarsHotkey ?? ""));
@@ -101,7 +106,9 @@ export function sanitizeSettings(input: Partial<AppSettings> | null | undefined)
     altarsHotkey: altarsChecked.ok && altarsChecked.hotkey ? altarsChecked.hotkey : DEFAULT_ALTARS_HOTKEY,
     debugHotkey: debugChecked.ok && debugChecked.hotkey ? debugChecked.hotkey : DEFAULT_DEBUG_HOTKEY,
     debugShot: Boolean(merged.debugShot),
-    expeditionAutomatic: merged.expeditionAutomatic !== false,
+    runeshapeAutomatic: source.runeshapeAutomatic ?? source.expeditionAutomatic !== false,
+    logbookAutomatic: source.logbookAutomatic ?? source.expeditionAutomatic !== false,
+    expeditionAutomatic: (source.runeshapeAutomatic ?? source.expeditionAutomatic !== false) || (source.logbookAutomatic ?? source.expeditionAutomatic !== false),
     altarsAutomatic: merged.altarsAutomatic !== false,
     ninjaBaseUrl: normalizeBaseUrl(String(merged.ninjaBaseUrl ?? "")),
     contact: String(merged.contact ?? "").trim(),
