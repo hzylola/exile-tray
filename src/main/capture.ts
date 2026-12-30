@@ -15,6 +15,9 @@ export interface WindowCapture {
 export interface KeyPoll {
   escape: boolean;
   left: boolean;
+  leftPressed: boolean;
+  x: number;
+  y: number;
 }
 
 export function captureScriptPath(appRoot: string): string {
@@ -63,8 +66,14 @@ export class WindowsHost {
 
   poll(): Promise<KeyPoll> {
     return this.request({ cmd: "poll" }).then((parsed) => {
-      const result = parsed as { escape?: boolean; left?: boolean };
-      return { escape: Boolean(result.escape), left: Boolean(result.left) };
+      const result = parsed as { escape?: boolean; left?: boolean; leftPressed?: boolean; x?: number; y?: number };
+      return {
+        escape: Boolean(result.escape),
+        left: Boolean(result.left),
+        leftPressed: Boolean(result.leftPressed),
+        x: Number(result.x ?? 0),
+        y: Number(result.y ?? 0),
+      };
     });
   }
 

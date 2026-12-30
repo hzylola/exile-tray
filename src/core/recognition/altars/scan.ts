@@ -60,6 +60,8 @@ export interface RitualScanOptions {
   iconDir: string;
   displayCurrency?: DisplayCurrency | string;
   ocr?: OcrEngine | null;
+  /** Grid already measured on the calibrated window, offset into this image. */
+  grid?: FavoursGrid | null;
 }
 
 const MIN_SCORE = 0.48;
@@ -70,7 +72,7 @@ const MIN_MULTI_MARGIN = 0.06;
 export async function scanRitualImage(bytes: Buffer, options: RitualScanOptions): Promise<RitualScanResult> {
   const started = Date.now();
   const image = decodeImage(bytes);
-  const grid = locateFavoursGrid(image);
+  const grid = usableGrid(image, options.grid) ?? locateFavoursGrid(image);
   if (!grid) {
     return emptyResult(image, started, "Ritual Favours window not found", 0);
   }
@@ -489,6 +491,15 @@ function priceSpread(lines: PriceLine[]): boolean {
   const values = lines.map((line) => line.divineValue ?? (line.primaryCurrency === "divine" ? line.primaryValue : null)).filter((value): value is number => value != null);
   if (values.length < 2) return false;
   return Math.max(...values) - Math.min(...values) > 0.0001;
+}
+
+function usableGrid(image: Raster, grid: FavoursGrid | null | undefined): FavoursGrid | null {
+  if (!grid) return null;
+  if (!(grid.cell > 8) || grid.columns < 4 || grid.rows < 4) return null;
+  if (grid.x < -grid.cell || grid.y < -grid.cell) return null;
+  if (grid.x + grid.columns * grid.cell > image.width + grid.cell) return null;
+  if (grid.y + grid.rows * grid.cell > image.height + grid.cell) return null;
+  return grid;
 }
 
 function emptyResult(image: Raster, started: number, status: string, iconCount: number): RitualScanResult {

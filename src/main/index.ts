@@ -35,7 +35,24 @@ import { nextWatchState, RouteDecision, WatchState, runeshapePresent } from "../
 import { encodePng, Raster } from "../core/recognition/image.js";
 import { favoursCues, probeFromParts, worldMapCues } from "../core/windowCues.js";
 import { isTransientCaptureError, noteBlankFrame, BlankWatch } from "../core/capturePolicy.js";
-import { calibrationForSize, clearCalibration, SavedArea } from "../core/calibration.js";
+import { calibrationForSize, clearCalibration, migrateCalibration, SavedArea } from "../core/calibration.js";
+import { classifyAutoResult } from "../core/autoOrchestrate.js";
+import { captureFault, isCaptureFault, shortCaptureReason } from "../core/captureFault.js";
+import { emptyTooltipMemory, sameTooltip, TooltipMemory } from "../core/tooltipWatch.js";
+import {
+  beginAutoCapture,
+  decideAutoAction,
+  emptyAutoWatch,
+  endAutoCapture,
+  finishReroll,
+  hideAutoWatch,
+  hintsForScan,
+  noteAltarsPress,
+  noteAutoScanResult,
+  AutoWatchState,
+} from "../core/autoWatch.js";
+import { gridInRegion } from "../core/rerollButton.js";
+import { FavoursGrid } from "../core/recognition/altars/grid.js";
 import { CONFIRM_WAIT_MS, emptyConfirm, noteCheapCheck, noteFalseTrigger, ConfirmState, WatchTarget } from "../core/confirmTarget.js";
 import { signaturesClose } from "../core/frameSignature.js";
 import { LogbookScanResult } from "../core/recognition/logbook.js";
@@ -108,6 +125,13 @@ let lastFocusTitle = "";
 let lastGameFocused = false;
 let blankWatch: BlankWatch = { since: null };
 let lastMapRect: { x: number; y: number; width: number; height: number } | null = null;
+let tooltipMemory: TooltipMemory = emptyTooltipMemory();
+let lastGameWindow: { x: number; y: number; width: number; height: number } | null = null;
+let autoWatch: AutoWatchState = emptyAutoWatch();
+let lastProbeFrame: Buffer | null = null;
+let lastProbeSize = { width: 640, height: 360 };
+let lastRejectedFull: { frame: Buffer; width: number; height: number } | null = null;
+let autoScanFound = false;
 let lastScanPicture: Buffer | null = null;
 let pendingAutoCapture: { kind: "expedition" | "altars" | "logbook"; path: string; capture: { x: number; y: number; width: number; height: number; path: string; title: string; dpiScale?: number } } | null = null;
 let clickDismiss: ClickDismissState = { ignoreHeld: false };
@@ -695,6 +719,7 @@ function probeHotkeyAvailability(): void {
 
 async function handleHotkey(source: "expedition" | "altars" | "shared" | "auto" = "shared"): Promise<void> {
   autoOverlay = source === "auto";
+  if (source !== "auto") autoWatch = endAutoCapture(autoWatch);
   if (source !== "auto" && (overlay?.visible() || scanLive)) {
     dismissScanSession();
     overlay?.hide();
@@ -752,6 +777,9 @@ async function handleHotkey(source: "expedition" | "altars" | "shared" | "auto" 
         ];
         pendingShotRoute = decision.kind;
         pendingShotReason = decision.reason;
+        if (settings.debugShot && source === "auto" && pendingAutoCapture) {
+          pendingShotFrame = await readFile(pendingAutoCapture.path);
+        }
         if (settings.debugShot && pendingShotFrame) {
           stateShots.push({
             at: new Date().toISOString(),
@@ -1105,6 +1133,7 @@ function logbookInWorker(imagePath: string, session: number): Promise<LogbookSca
     imagePath,
     appRoot: app.getAppPath(),
     rumours: settings.rumours,
+    tooltip: hintsForScan(autoWatch, autoOverlay ? "auto" : "manual").tooltip,
   }, (message) => (message.type === "scan-result" && message.scan ? message.scan as LogbookScanResult : null));
 }
 
@@ -1130,11 +1159,26 @@ function stopExperimentalHelper(): void {
 
 async function switchToSafeCapture(step: string, error: unknown): Promise<void> {
   const message = error instanceof Error ? error.message : String(error);
+  if (!isCaptureFault(error)) {
+    logEvent(`experimental watch missed ${step}: ${message}`);
+    return;
+  }
+  if (captureClient?.crashed() && !captureClient.duplicationOnly) {
+    logEvent(`experimental capture crashed at ${step}; restarting helper in duplication-only mode`);
+    captureClient.restartDuplicationOnly("wgc-crash");
+    try {
+      await captureClient.attach("Path of Exile 2");
+      logEvent("experimental capture continued with desktop duplication");
+      return;
+    } catch (retryError) {
+      logEvent(`duplication-only restart failed: ${retryError instanceof Error ? retryError.message : String(retryError)}`);
+    }
+  }
   logEvent(`experimental capture failed at ${step}: ${message}`);
   settings = { ...settings, experimentalCapture: false };
   saveSettingsFile();
   stopExperimentalHelper();
-  lastNotice = "Experimental version hit an error. Switched to the safe version.";
+  lastNotice = `Experimental version hit an error (${shortCaptureReason(message)}). Switched to the safe version.`;
   if (Notification.isSupported()) {
     new Notification({ title: "Exile Tray", body: lastNotice }).show();
   }
@@ -1158,6 +1202,8 @@ interface CheapCheck {
   kind: "expedition" | "altars" | "logbook" | "none";
   cues: string;
   rect: { x: number; y: number; width: number; height: number } | null;
+  tooltip: { x: number; y: number; width: number; height: number } | null;
+  tooltipSignature: { samples: number[] } | null;
 }
 
 function transientOrSkip(error: unknown): boolean {
@@ -1169,13 +1215,13 @@ async function noteExperimentalBlank(image: Raster): Promise<"ok" | "skip"> {
   const blank = frameIsInvalid(image) || frameIsBlank(image);
   const noted = noteBlankFrame(blankWatch, blank, Date.now());
   blankWatch = noted.state;
-  if (noted.fail) throw new Error("The capture helper returned a blank frame for several seconds.");
+  if (noted.fail) throw captureFault("The capture helper returned a blank frame for several seconds.");
   if (noted.skip) return "skip";
   return "ok";
 }
 
 async function experimentalInfo(title: string): Promise<WatchInfo> {
-  if (!captureClient) throw new Error("The capture helper is not running.");
+  if (!captureClient) throw captureFault("The capture helper is not running.");
   const info = await captureClient.attach(title);
   return info;
 }
@@ -1210,6 +1256,14 @@ async function cheapSafeCheck(title: string, runeshapeAuto: boolean, altarsAuto:
     expedition: calibration.expedition,
     altars: calibration.altars,
   });
+  if (settings.debugShot) {
+    try {
+      lastProbeFrame = await readFile(info.path);
+      lastProbeSize = { width: watched.width, height: watched.height };
+    } catch {
+      lastProbeFrame = null;
+    }
+  }
   removeCaptureFile(info.path);
   return {
     info,
@@ -1218,6 +1272,8 @@ async function cheapSafeCheck(title: string, runeshapeAuto: boolean, altarsAuto:
       kind: watched.decision.kind === "expedition" || watched.decision.kind === "altars" || watched.decision.kind === "logbook" ? watched.decision.kind : "none",
       cues: watched.cues ?? watched.decision.reason,
       rect: watched.region,
+      tooltip: watched.tooltip ?? null,
+      tooltipSignature: watched.tooltipSamples?.length ? { samples: watched.tooltipSamples } : null,
     },
   };
 }
@@ -1230,8 +1286,11 @@ async function cheapExperimentalCheck(title: string, runeshapeAuto: boolean, alt
   const top = await captureClient.rect(0, 0, info.width, Math.max(32, Math.round(info.height * 0.12)));
   if (await noteExperimentalBlank(top.image) === "skip") return null;
   const map = worldMapCues(probeFromParts(info.width, info.height, [{ image: top.image, x: 0, y: 0 }]));
-  if (map.open && logbookAuto) return { info, check: { target: "map", kind: "logbook", cues: map.cues.join(","), rect: lastMapRect } };
-  if (map.open) return { info, check: { target: null, kind: "none", cues: map.cues.join(","), rect: null } };
+  if (map.open && logbookAuto) {
+    const cheap = await experimentalTooltipRead();
+    return { info, check: { target: "map", kind: "logbook", cues: map.cues.join(","), rect: lastMapRect, tooltip: cheap.tooltip, tooltipSignature: cheap.signature } };
+  }
+  if (map.open) return { info, check: { target: null, kind: "none", cues: map.cues.join(","), rect: null, tooltip: null, tooltipSignature: null } };
 
   if (runeshapeAuto) {
     const rect = calibration.expedition?.rect ?? {
@@ -1243,7 +1302,7 @@ async function cheapExperimentalCheck(title: string, runeshapeAuto: boolean, alt
     const region = await captureClient.rect(rect.x, rect.y, rect.width, rect.height);
     if (await noteExperimentalBlank(region.image) === "skip") return null;
     if (runeshapePresent(probeFromParts(info.width, info.height, [{ image: region.image, x: region.rectX, y: region.rectY }]))) {
-      return { info, check: { target: "expedition", kind: "expedition", cues: "runes", rect: calibration.expedition?.rect ?? rect } };
+      return { info, check: { target: "expedition", kind: "expedition", cues: "runes", rect: calibration.expedition?.rect ?? rect, tooltip: null, tooltipSignature: null } };
     }
   }
   if (altarsAuto) {
@@ -1256,9 +1315,130 @@ async function cheapExperimentalCheck(title: string, runeshapeAuto: boolean, alt
     const region = await captureClient.rect(rect.x, rect.y, rect.width, rect.height);
     if (await noteExperimentalBlank(region.image) === "skip") return null;
     const favours = favoursCues(probeFromParts(info.width, info.height, [{ image: region.image, x: region.rectX, y: region.rectY }]));
-    if (favours.open) return { info, check: { target: "altars", kind: "altars", cues: favours.cues.join(","), rect } };
+    if (favours.open) return { info, check: { target: "altars", kind: "altars", cues: favours.cues.join(","), rect, tooltip: null, tooltipSignature: null } };
   }
-  return { info, check: { target: null, kind: "none", cues: map.cues.join(",") || "none", rect: null } };
+  return { info, check: { target: null, kind: "none", cues: map.cues.join(",") || "none", rect: null, tooltip: null, tooltipSignature: null } };
+}
+
+/** Experimental keep reads the remembered tooltip rectangle. It does not take a full frame. */
+async function experimentalTooltipRead(): Promise<{ tooltip: CheapCheck["tooltip"]; signature: CheapCheck["tooltipSignature"] }> {
+  if (!lastMapRect || !captureClient) return { tooltip: null, signature: null };
+  try {
+    const region = await captureClient.rect(lastMapRect.x, lastMapRect.y, lastMapRect.width, lastMapRect.height);
+    if (await noteExperimentalBlank(region.image) === "skip") return { tooltip: lastMapRect, signature: tooltipMemory.signature };
+    const path = join(tmpdir(), `exile-tray-tooltip-${process.pid}.png`);
+    await writeFile(path, encodePng(region.image));
+    const watched = await watchInWorker(path, "region", "logbook");
+    removeCaptureFile(path);
+    if (!watched.matches) return { tooltip: null, signature: null };
+    return { tooltip: lastMapRect, signature: watched.samples.samples.length ? watched.samples : null };
+  } catch {
+    return { tooltip: lastMapRect, signature: tooltipMemory.signature };
+  }
+}
+
+async function keepShowingTarget(title: string, check: CheapCheck, info: WatchInfo, started: number): Promise<boolean> {
+  lastGameWindow = { x: info.x, y: info.y, width: info.width, height: info.height };
+  overlay?.setGameWindow(lastGameWindow);
+  if (watchState.lastKind === "altars" || watchState.lastKind === "logbook") {
+    autoWatch = {
+      ...autoWatch,
+      showing: watchState.lastKind,
+      tooltip: tooltipMemory,
+    };
+    const decided = decideAutoAction(autoWatch, {
+      tooltip: check.tooltip,
+      signature: check.tooltipSignature,
+      mapOpen: check.target === "map" || check.kind === "logbook",
+      altarsOpen: check.target === "altars",
+    }, Date.now());
+    autoWatch = decided.state;
+    const action = decided.action;
+    if (watchState.lastKind === "altars" && action === "keep") {
+      watchState = { ...watchState, misses: autoWatch.altarsMisses };
+      noteDebugCheck("region-pass", "altars", lastChangeDistance, "keep", {
+        captureMethod: info.method,
+        captureMs: info.captureMs,
+        gapMs: info.gapMs,
+        cues: check.cues,
+        firstCheck: check.kind,
+        scanMs: Date.now() - started,
+      });
+      return true;
+    }
+    if (watchState.lastKind === "altars" && action === "hide") {
+      hideAutoOverlay("altars closed");
+      return true;
+    }
+    if (watchState.lastKind === "altars") return false;
+    const tooltip = check.tooltip;
+    if (action === "keep" || action === "ignore") {
+      if (action === "ignore") overlay?.clearTarget();
+      noteDebugCheck("region-pass", "logbook", lastChangeDistance, action === "ignore" ? "failed tooltip unchanged" : "keep", {
+        captureMethod: info.method,
+        captureMs: info.captureMs,
+        gapMs: info.gapMs,
+        cues: check.cues,
+        firstCheck: check.kind,
+        scanMs: Date.now() - started,
+      });
+      return true;
+    }
+    if (action === "hide") {
+      hideAutoOverlay("tooltip closed");
+      return true;
+    }
+    if (action === "scan" && tooltip) {
+      tooltipMemory = { rect: tooltip, failed: false, signature: check.tooltipSignature };
+    }
+    return false;
+  }
+  if (!check.target) return false;
+  const samples = await readKeepSamples(title, check, info);
+  if (!samples) return true;
+  lastChangeDistance = signatureDistance(lastRegionSamples, samples);
+  if (overlay?.visible() && signaturesClose(lastRegionSamples, samples)) {
+    lastRegionSamples = samples;
+    noteDebugCheck("region-pass", check.kind, lastChangeDistance, "keep", {
+      captureMethod: info.method,
+      captureMs: info.captureMs,
+      gapMs: info.gapMs,
+      cues: check.cues,
+      firstCheck: check.kind,
+      scanMs: Date.now() - started,
+    });
+    return true;
+  }
+  return false;
+}
+
+function hideAutoOverlay(reason: string): void {
+  watchState = { misses: 0, lastHash: null, lastKind: "none", showing: false };
+  autoWatch = hideAutoWatch(autoWatch, reason);
+  tooltipMemory = emptyTooltipMemory();
+  lastMapRect = null;
+  overlay?.hide();
+  overlay?.clearTarget();
+  stopEscapePoll();
+  clearRememberedDraw();
+  noteDebugCheck("pixel-miss", "none", null, "hide", { hideReason: reason });
+}
+
+async function altarsCropFromFull(title: string, path: string, rect: { x: number; y: number; width: number; height: number }): Promise<boolean> {
+  const fullPath = join(tmpdir(), `exile-tray-altars-full-${process.pid}.png`);
+  try {
+    const full = await captureFullPng(title, fullPath);
+    if (settings.debugShot) {
+      lastRejectedFull = { frame: await readFile(fullPath), width: full.width, height: full.height };
+    }
+    await watchInWorker(fullPath, "crop", undefined, { rect, outPath: path });
+    const grid = calibration.altars?.grid ? gridInRegion(calibration.altars.grid, rect) : null;
+    if (!grid) return false;
+    const watched = await watchInWorker(path, "grid", "altars", { grid });
+    return watched.matches;
+  } finally {
+    removeCaptureFile(fullPath);
+  }
 }
 
 async function readKeepSamples(title: string, check: CheapCheck, info: WatchInfo): Promise<FrameSignature | null> {
@@ -1292,12 +1472,16 @@ async function watchGameScreen(): Promise<void> {
   overlay?.noteGameFocus(gameFocused);
   if (title !== "Path of Exile 2") {
     if (watchState.showing) {
-      watchState = nextWatchState(watchState, { kind: "none", atlas: false, elapsedMs: 0, reason: "Game is not focused" }, "");
-      if (!watchState.showing) {
-        overlay?.hide();
-        stopEscapePoll();
-        clearRememberedDraw();
-        noteDebugCheck("game-unfocused", "none", null, "hide", { hideReason: "game lost focus", focus: "other" });
+      if (watchState.lastKind === "altars" || watchState.lastKind === "logbook") {
+        hideAutoOverlay("game lost focus");
+      } else {
+        watchState = nextWatchState(watchState, { kind: "none", atlas: false, elapsedMs: 0, reason: "Game is not focused" }, "");
+        if (!watchState.showing) {
+          overlay?.hide();
+          stopEscapePoll();
+          clearRememberedDraw();
+          noteDebugCheck("game-unfocused", "none", null, "hide", { hideReason: "game lost focus", focus: "other" });
+        }
       }
     }
     lagMonitor.setActivity("idle");
@@ -1316,27 +1500,31 @@ async function watchGameScreen(): Promise<void> {
     const firstPass = await cheapWatchCheck(title, runeshapeAuto, altarsAuto, logbookAuto);
     if (!firstPass) return;
     const { info, check: first } = firstPass;
-    if (watchState.showing && first.target && first.kind === watchState.lastKind) {
-      const samples = await readKeepSamples(title, first, info);
-      if (!samples) return;
-      lastChangeDistance = signatureDistance(lastRegionSamples, samples);
-      if (overlay?.visible() && signaturesClose(lastRegionSamples, samples)) {
-        lastRegionSamples = samples;
-        noteDebugCheck("region-pass", first.kind, lastChangeDistance, "keep", {
-          captureMethod: info.method,
-          captureMs: info.captureMs,
-          gapMs: info.gapMs,
-          cues: first.cues,
-          firstCheck: first.kind,
-          scanMs: Date.now() - started,
-        });
-        return;
-      }
+    lastGameWindow = { x: info.x, y: info.y, width: info.width, height: info.height };
+    overlay?.setGameWindow(lastGameWindow);
+    if (watchState.showing && first.kind === watchState.lastKind) {
+      const kept = await keepShowingTarget(title, first, info, started);
+      if (kept) return;
     }
     const noted = noteCheapCheck(confirmState, first.target, Date.now());
     confirmState = noted.state;
     if (noted.action === "idle") {
       if (watchState.showing && !first.target) {
+        if (watchState.lastKind === "altars") {
+          const misses = watchState.misses + 1;
+          if (misses < 2) {
+            watchState = { ...watchState, misses };
+            autoWatch = { ...autoWatch, altarsMisses: misses };
+            noteDebugCheck("pixel-miss", "altars", null, "keep", { hideReason: "altars miss", cues: first.cues });
+            return;
+          }
+          hideAutoOverlay("panel closed");
+          return;
+        }
+        if (watchState.lastKind === "logbook") {
+          hideAutoOverlay("panel closed");
+          return;
+        }
         watchState = nextWatchState(watchState, { kind: "none", atlas: false, elapsedMs: 0, reason: "panel closed" }, "");
         if (!watchState.showing) {
           overlay?.hide();
@@ -1384,17 +1572,22 @@ async function watchGameScreen(): Promise<void> {
         });
         return;
       }
+      if (secondPass.check.target === "altars" && Date.now() < autoWatch.backoffUntil) {
+        noteDebugCheck("pixel-pass", "altars", null, "idle", { hideReason: "backoff" });
+        return;
+      }
       await runConfirmedTarget(secondPass.check, secondPass.info, started, title);
       return;
     }
     await runConfirmedTarget(first, info, started, title);
   } catch (error) {
     if (transientOrSkip(error)) return;
-    if (experimentalCaptureOn()) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (experimentalCaptureOn() && isCaptureFault(error)) {
       await switchToSafeCapture(captureClient?.lastStep || "watch", error);
       return;
     }
-    logEvent(`watch missed ${error instanceof Error ? error.message : String(error)}`);
+    logEvent(`watch missed ${message}`);
   } finally {
     removeCaptureFile(join(tmpdir(), `exile-tray-probe-${process.pid}.png`));
     removeCaptureFile(join(tmpdir(), `exile-tray-region-${process.pid}.png`));
@@ -1409,7 +1602,8 @@ async function cheapWatchCheck(title: string, runeshapeAuto: boolean, altarsAuto
       return await cheapExperimentalCheck(title, runeshapeAuto, altarsAuto, logbookAuto);
     } catch (error) {
       if (transientOrSkip(error)) return null;
-      await switchToSafeCapture(captureClient?.lastStep || "watch", error);
+      const message = error instanceof Error ? error.message : String(error);
+      if (isCaptureFault(error)) await switchToSafeCapture(captureClient?.lastStep || "watch", error);
     }
   }
   return cheapSafeCheck(title, runeshapeAuto, altarsAuto, logbookAuto);
@@ -1452,15 +1646,18 @@ async function runConfirmedTarget(check: CheapCheck, info: WatchInfo, started: n
   let width = info.width;
   let height = info.height;
   let method = info.method;
+  lastGameWindow = { x: info.x, y: info.y, width: info.width, height: info.height };
+  overlay?.setGameWindow(lastGameWindow);
   if (check.target === "map") {
     const fullPath = join(tmpdir(), `exile-tray-full-${process.pid}.png`);
     const full = await captureFullPng(title, fullPath);
     method = full.method;
     const tooltip = await watchInWorker(fullPath, "tooltip");
     if (!tooltip.region) {
+      if (settings.debugShot) lastRejectedFull = { frame: await readFile(fullPath), width: full.width, height: full.height };
       removeCaptureFile(fullPath);
       confirmState = noteFalseTrigger(confirmState, "map", Date.now());
-      noteDebugCheck("pixel-pass", "none", null, "false-trigger", {
+      noteDebugCheck("pixel-pass", "none", null, "no tooltip", {
         captureMethod: method,
         captureMs: full.captureMs,
         gapMs: full.gapMs,
@@ -1472,20 +1669,27 @@ async function runConfirmedTarget(check: CheapCheck, info: WatchInfo, started: n
       });
       return;
     }
-    const cropped = await watchInWorker(fullPath, "crop", undefined, { rect: tooltip.region, outPath: path });
+    if (tooltipMemory.failed && sameTooltip(tooltipMemory.rect, tooltip.region)) {
+      removeCaptureFile(fullPath);
+      overlay?.clearTarget();
+      logEvent("logbook scan skipped: unchanged tooltip already failed to read");
+      return;
+    }
+    // Scan the full frame. A crop of the tooltip fails the size gate on the second find.
+    await writeFile(path, await readFile(fullPath));
     removeCaptureFile(fullPath);
     lastMapRect = tooltip.region;
-    origin = { x: tooltip.region.x, y: tooltip.region.y };
-    width = cropped.width;
-    height = cropped.height;
+    origin = { x: 0, y: 0 };
+    width = full.width;
+    height = full.height;
     kind = "logbook";
-    lastRegionSamples = cropped.samples;
   } else if ((check.target === "expedition" && !calibration.expedition) || (check.target === "altars" && !calibration.altars)) {
     const fullPath = join(tmpdir(), `exile-tray-full-${process.pid}.png`);
     const full = await captureFullPng(title, fullPath);
     method = full.method;
     const located = await watchInWorker(fullPath, "locate", check.target);
     if (!located.region) {
+      if (settings.debugShot) lastRejectedFull = { frame: await readFile(fullPath), width: full.width, height: full.height };
       removeCaptureFile(fullPath);
       confirmState = noteFalseTrigger(confirmState, check.target, Date.now());
       noteDebugCheck("pixel-pass", "none", null, "false-trigger", {
@@ -1500,9 +1704,21 @@ async function runConfirmedTarget(check: CheapCheck, info: WatchInfo, started: n
       });
       return;
     }
-    const saved = { rect: located.region, windowWidth: full.width, windowHeight: full.height, dpiScale: full.dpiScale };
+    const saved = {
+      rect: located.region,
+      windowWidth: full.width,
+      windowHeight: full.height,
+      dpiScale: full.dpiScale,
+      ...(check.target === "altars" && located.grid ? { grid: located.grid } : {}),
+    };
     if (check.target === "expedition") calibration.expedition = saved;
-    else calibration.altars = saved;
+    else if (located.grid) calibration.altars = saved;
+    else {
+      removeCaptureFile(fullPath);
+      confirmState = noteFalseTrigger(confirmState, "altars", Date.now());
+      noteDebugCheck("pixel-pass", "none", null, "false-trigger", { hideReason: "no favours grid" });
+      return;
+    }
     saveCalibration();
     const cropped = await watchInWorker(fullPath, "crop", undefined, { rect: located.region, outPath: path });
     removeCaptureFile(fullPath);
@@ -1519,6 +1735,25 @@ async function runConfirmedTarget(check: CheapCheck, info: WatchInfo, started: n
     height = region.image.height;
     method = region.method;
     lastRegionSamples = sampleFrame(region.image);
+    if (check.target === "altars") {
+      const grid = calibration.altars?.grid ? gridInRegion(calibration.altars.grid, check.rect) : null;
+      const ok = grid ? (await watchInWorker(path, "grid", "altars", { grid })).matches : false;
+      if (!ok) {
+        await rejectAltarsRegion("region failure");
+        return;
+      }
+    }
+  } else if (check.target === "altars" && check.rect && windowsHost) {
+    // Safe Altars reads the full window capture and crops the saved region.
+    const ok = await altarsCropFromFull(title, path, check.rect);
+    if (!ok) {
+      await rejectAltarsRegion("region failure");
+      return;
+    }
+    origin = { x: check.rect.x, y: check.rect.y };
+    width = check.rect.width;
+    height = check.rect.height;
+    method = "printwindow";
   } else if (check.rect && windowsHost) {
     const captured = await windowsHost.region(title, path, check.rect);
     origin = { x: check.rect.x, y: check.rect.y };
@@ -1543,7 +1778,24 @@ async function runConfirmedTarget(check: CheapCheck, info: WatchInfo, started: n
     dpiScale: info.dpiScale,
   };
   pendingAutoCapture = { kind, path, capture: screen };
+  if (settings.debugShot) pendingShotFrame = png;
   watchState = { misses: 0, lastHash: null, lastKind: kind, showing: true };
+  const scanGrid = kind === "altars" && calibration.altars?.grid && check.rect
+    ? gridInRegion(calibration.altars.grid, origin)
+    : kind === "altars" && calibration.altars?.grid
+      ? gridInRegion(calibration.altars.grid, origin)
+      : null;
+  autoWatch = beginAutoCapture(autoWatch, {
+    tooltip: kind === "logbook" ? lastMapRect : null,
+    grid: scanGrid,
+  });
+  if (kind === "logbook" && lastMapRect) tooltipMemory = { rect: lastMapRect, failed: false, signature: check.tooltipSignature };
+  if (kind !== "logbook") showTargetHint(kind);
+  else if (!tooltipMemory.failed) showTargetHint(kind);
+  if (kind === "altars") {
+    autoWatch = { ...autoWatch, showing: "altars", openedAt: Date.now() };
+    startEscapePoll();
+  }
   noteDebugCheck("pixel-pass", kind, lastChangeDistance, "scan", {
     captureMethod: method,
     captureMs: info.captureMs,
@@ -1554,19 +1806,89 @@ async function runConfirmedTarget(check: CheapCheck, info: WatchInfo, started: n
     trigger: check.target,
     scanMs: Date.now() - scanStarted,
   });
-  showTargetHint(kind);
   if (debugRecorder.active) {
     const stamp = new Date().toISOString().replace(/[:.]/g, "-");
     debugRecorder.notePicture(`${stamp}-scan.png`, png);
   }
+  autoScanFound = false;
   await handleHotkey("auto");
+  autoWatch = endAutoCapture(autoWatch);
   pendingAutoCapture = null;
+  if (kind === "altars" && !autoScanFound) {
+    await recoverFailedAltars(title, check, info, started);
+  } else if (kind === "logbook" && !autoScanFound) {
+    tooltipMemory = { rect: lastMapRect, failed: true, signature: check.tooltipSignature };
+    autoWatch = noteAutoScanResult(autoWatch, "logbook", false, Date.now(), lastMapRect, check.tooltipSignature);
+  } else if (autoScanFound) {
+    autoWatch = noteAutoScanResult(autoWatch, kind, true, Date.now(), lastMapRect, check.tooltipSignature);
+  }
   lastDebugReport = [`watchMs: ${Date.now() - started}`, `route: ${kind}`, `capture: ${method}`];
+}
+
+async function rejectAltarsRegion(reason: string): Promise<void> {
+  confirmState = noteFalseTrigger(confirmState, "altars", Date.now());
+  autoWatch = { ...hideAutoWatch(autoWatch, reason), backoffUntil: Date.now() + 1500 };
+  hideAutoOverlay(reason);
+  noteDebugCheck("pixel-pass", "altars", null, "region failure", { hideReason: reason });
+}
+
+async function recoverFailedAltars(title: string, check: CheapCheck, info: WatchInfo, started: number): Promise<void> {
+  logEvent("altars scan failed; retrying once");
+  autoScanFound = false;
+  const rect = calibration.altars?.rect ?? check.rect;
+  if (rect) {
+    const path = scanCapturePath(scanSessions.id() + 1);
+    const ok = experimentalCaptureOn() && captureClient
+      ? await experimentalAltarsCrop(path, rect)
+      : await altarsCropFromFull(title, path, rect);
+    if (ok) {
+      const png = await readFile(path);
+      pendingAutoCapture = {
+        kind: "altars",
+        path,
+        capture: {
+          x: info.x + rect.x,
+          y: info.y + rect.y,
+          width: rect.width,
+          height: rect.height,
+          path,
+          title,
+          dpiScale: info.dpiScale,
+        },
+      };
+      autoWatch = beginAutoCapture(autoWatch, {
+        tooltip: null,
+        grid: calibration.altars?.grid ? gridInRegion(calibration.altars.grid, rect) : null,
+      });
+      if (settings.debugShot) pendingShotFrame = png;
+      await handleHotkey("auto");
+      autoWatch = endAutoCapture(autoWatch);
+      pendingAutoCapture = null;
+    }
+  }
+  if (autoScanFound) {
+    autoWatch = noteAutoScanResult(autoWatch, "altars", true, Date.now(), null, null);
+    watchState = { misses: 0, lastHash: null, lastKind: "altars", showing: true };
+    return;
+  }
+  autoWatch = noteAutoScanResult(autoWatch, "altars", false, Date.now(), null, null);
+  confirmState = noteFalseTrigger(confirmState, "altars", Date.now());
+  hideAutoOverlay("altars scan failed");
+  noteDebugCheck("pixel-pass", "altars", null, "region failure", { hideReason: "altars scan failed", scanMs: Date.now() - started });
+}
+
+async function experimentalAltarsCrop(path: string, rect: { x: number; y: number; width: number; height: number }): Promise<boolean> {
+  if (!captureClient) return false;
+  const region = await captureClient.rect(rect.x, rect.y, rect.width, rect.height);
+  await writeFile(path, encodePng(region.image));
+  const grid = calibration.altars?.grid ? gridInRegion(calibration.altars.grid, rect) : null;
+  if (!grid) return false;
+  return (await watchInWorker(path, "grid", "altars", { grid })).matches;
 }
 
 function saveCalibration(): void {
   const saved = {
-    version: 2,
+    version: 3,
     expedition: calibration.expedition,
     altars: calibration.altars,
   };
@@ -1616,6 +1938,25 @@ function noteDebugCheck(pixel: string, route: string, changeDistance: number | n
     ...extra,
     focus: extra.focus ?? (adapter?.snapshot().foregroundTitle || "none"),
   });
+  rememberStateDecision(decision, extra.hideReason ?? extra.cues ?? decision, route);
+}
+
+function rememberStateDecision(decision: string, reason: string, route: string): void {
+  if (!settings.debugShot) return;
+  const rejected = /false-trigger|no tooltip|unconfirmed|region failure|hide/.test(`${decision} ${reason}`);
+  const full = rejected && lastRejectedFull ? lastRejectedFull : null;
+  const frame = full?.frame ?? lastProbeFrame;
+  if (!frame) return;
+  stateShots.rememberCheck({
+    at: new Date().toISOString(),
+    frame,
+    route,
+    decision,
+    reason,
+    imageWidth: full?.width ?? lastProbeSize.width,
+    imageHeight: full?.height ?? lastProbeSize.height,
+  });
+  if (!rejected) lastRejectedFull = null;
 }
 
 async function rememberDebugPicture(path: string, reason: string): Promise<void> {
@@ -1645,14 +1986,12 @@ function loadRegionLock(): void {
       expedition?: SavedArea | null;
       altars?: SavedArea | null;
     };
-    // Older region-lock files stored the reward panel, not the scan strip or Favours window.
-    if (parsed?.version !== 2) {
-      calibration = clearCalibration();
-      regionLock = null;
-      return;
+    const migrated = migrateCalibration(parsed);
+    calibration = migrated.state;
+    if (migrated.droppedAltars) {
+      saveCalibration();
+      logEvent("dropped an Altars calibration that had no Favours grid");
     }
-    if (parsed.expedition?.rect && parsed.expedition.windowWidth) calibration.expedition = parsed.expedition;
-    if (parsed.altars?.rect && parsed.altars.windowWidth) calibration.altars = parsed.altars;
     regionLock = null;
   } catch {
     regionLock = null;
@@ -1686,6 +2025,9 @@ interface WatchReply {
   matches: boolean;
   target?: string | null;
   cues?: string;
+  grid?: FavoursGrid | null;
+  tooltip?: { x: number; y: number; width: number; height: number } | null;
+  tooltipSamples?: number[];
 }
 
 function startWatchWorker(): void {
@@ -1699,7 +2041,7 @@ function startWatchWorker(): void {
   });
 }
 
-function watchInWorker(imagePath: string, type: "watch" | "region" | "locate" | "cheap" | "tooltip" | "crop", kind?: string, extra?: Record<string, unknown>): Promise<WatchReply> {
+function watchInWorker(imagePath: string, type: "watch" | "region" | "locate" | "cheap" | "tooltip" | "crop" | "grid", kind?: string, extra?: Record<string, unknown>): Promise<WatchReply> {
   startWatchWorker();
   const child = watchWorker;
   if (!child) return Promise.reject(new Error("The screen worker is not running."));
@@ -1709,7 +2051,7 @@ function watchInWorker(imagePath: string, type: "watch" | "region" | "locate" | 
       child.off("message", onMessage);
       reject(new Error("The screen check timed out."));
     }, type === "locate" ? 15000 : 4000);
-    const onMessage = (message: { type?: string; requestId?: number; decision?: RouteDecision; hash?: string; samples?: number[]; region?: WatchReply["region"]; width?: number; height?: number; elapsedMs?: number; matches?: boolean; target?: string | null; cues?: string; message?: string }) => {
+    const onMessage = (message: { type?: string; requestId?: number; decision?: RouteDecision; hash?: string; samples?: number[]; region?: WatchReply["region"]; grid?: FavoursGrid | null; width?: number; height?: number; elapsedMs?: number; matches?: boolean; target?: string | null; cues?: string; tooltip?: WatchReply["tooltip"]; tooltipSamples?: number[]; message?: string }) => {
       if (message.requestId !== requestId) return;
       child.off("message", onMessage);
       clearTimeout(timer);
@@ -1728,6 +2070,9 @@ function watchInWorker(imagePath: string, type: "watch" | "region" | "locate" | 
         matches: message.matches !== false,
         target: message.target,
         cues: message.cues,
+        grid: message.grid ?? null,
+        tooltip: message.tooltip ?? null,
+        tooltipSamples: message.tooltipSamples ?? [],
       });
     };
     child.on("message", onMessage);
@@ -1743,6 +2088,25 @@ async function handleDebugShot(): Promise<void> {
   const stamp = new Date().toISOString().replace(/[:.]/g, "-");
   try {
     let shots = stateShots.snapshot();
+    const latest = stateShots.latestCheck();
+    if (latest && !shots.some((shot) => shot.frame.equals(latest.frame))) {
+      shots = [...shots, {
+        at: latest.at,
+        frame: latest.frame,
+        route: latest.route,
+        reason: latest.reason,
+        changeDistance: lastChangeDistance,
+        rows: [],
+        recommendation: null,
+        decision: latest.decision,
+        overlayVisible: Boolean(overlay?.visible()),
+        timings: {},
+        stalls: lagMonitor.recent(),
+        badges: [],
+        imageWidth: latest.imageWidth,
+        imageHeight: latest.imageHeight,
+      }];
+    }
     let fallback = false;
     if (!shots.length) {
       fallback = true;
@@ -1783,9 +2147,12 @@ async function handleDebugShot(): Promise<void> {
     lastNotice = fallback
       ? `State-shot buffer was empty. Saved a fresh capture to ${folder}`
       : `Saved ${shots.length} state shot${shots.length === 1 ? "" : "s"} to ${folder}`;
+    logEvent(`state shot saved ${shots.length}`);
+    overlay?.showNotice(lastNotice, 3);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     lastNotice = message;
+    overlay?.showNotice(`State shot failed. ${message}`, 3);
     const report = join(folder, `state-${stamp}-error.txt`);
     try {
       await writeFile(report, formatStateShotError(VERSION, message), "utf8");
@@ -1916,6 +2283,7 @@ function ritualInWorker(imagePath: string, priceLines: PriceLine[], displayCurre
     appRoot: app.getAppPath(),
     displayCurrency,
     iconDir: ritualIconDir(),
+    grid: hintsForScan(autoWatch, autoOverlay ? "auto" : "manual").grid,
   }, (message) => (message.type === "scan-result" && message.scan ? message.scan as RitualScanResult : null));
 }
 
@@ -1984,6 +2352,7 @@ function startEscapePoll(): void {
   const script = escapeScriptPath(app.getAppPath());
   void readDismissKeys(script).then((keys) => {
     clickDismiss = clickDismissStart(keys.left);
+    autoWatch = { ...autoWatch, leftDown: keys.left || keys.leftPressed };
   }).catch(() => {
     clickDismiss = clickDismissStart(false);
   });
@@ -1992,7 +2361,7 @@ function startEscapePoll(): void {
     dismissPollBusy = true;
     void readDismissKeys(script)
       .then((keys) => {
-        if (!overlay?.visible()) {
+        if (!overlay?.visible() && !(watchState.showing && watchState.lastKind === "altars")) {
           stopEscapePoll();
           return;
         }
@@ -2000,16 +2369,29 @@ function startEscapePoll(): void {
           // Automatic badges stay up while the same panel is open. A click or Escape
           // must not hide them and immediately rescan an unchanged window.
           if (autoOverlay) return;
-          overlay.hide();
+          overlay?.hide();
           stopEscapePoll();
           noteDebugCheck("escape", watchState.lastKind, lastChangeDistance, "hide", { hideReason: "escape" });
           return;
+        }
+        if (watchState.showing && watchState.lastKind === "altars") {
+          const focused = (adapter?.snapshot().foregroundTitle ?? "") === "Path of Exile 2";
+          const noted = noteAltarsPress(autoWatch, {
+            left: keys.left,
+            leftPressed: keys.leftPressed,
+            x: keys.x,
+            y: keys.y,
+            focused,
+            now: Date.now(),
+          }, calibration.altars?.grid ?? null, lastGameWindow ?? { x: 0, y: 0 });
+          autoWatch = noted.state;
+          if (noted.reroll) void noteAltarsClick(keys.x, keys.y);
         }
         const next = noteOverlayClick(clickDismiss, keys.left);
         clickDismiss = next.state;
         if (next.hide) {
           if (autoOverlay) return;
-          overlay.hide();
+          overlay?.hide();
           stopEscapePoll();
           noteDebugCheck("click", watchState.lastKind, lastChangeDistance, "hide", { hideReason: "click" });
         }
@@ -2020,10 +2402,10 @@ function startEscapePoll(): void {
       .finally(() => {
         dismissPollBusy = false;
       });
-  }, 80);
+  }, watchState.lastKind === "altars" ? 25 : 80);
 }
 
-async function readDismissKeys(script: string): Promise<{ escape: boolean; left: boolean }> {
+async function readDismissKeys(script: string): Promise<{ escape: boolean; left: boolean; leftPressed: boolean; x: number; y: number }> {
   if (windowsHost) {
     try {
       return await windowsHost.poll();
@@ -2031,7 +2413,89 @@ async function readDismissKeys(script: string): Promise<{ escape: boolean; left:
       // Fall back to the one-shot Escape script if the helper is unavailable.
     }
   }
-  return { escape: await escapeIsDown(script), left: false };
+  return { escape: await escapeIsDown(script), left: false, leftPressed: false, x: 0, y: 0 };
+}
+
+async function noteAltarsClick(screenX: number, screenY: number): Promise<void> {
+  if (!calibration.altars?.grid || !lastGameWindow) {
+    autoWatch = finishReroll(autoWatch).state;
+    return;
+  }
+  const localX = screenX - lastGameWindow.x;
+  const localY = screenY - lastGameWindow.y;
+  logEvent(`altars reroll click at ${Math.round(localX)},${Math.round(localY)}`);
+  overlay?.hide();
+  clearRememberedDraw();
+  try {
+    await delay(280);
+    while (watchBusy || scanLive) await delay(40);
+    watchBusy = true;
+    try {
+      await rescanAltarsAfterReroll(false);
+    } finally {
+      watchBusy = false;
+    }
+  } finally {
+    const finished = finishReroll(autoWatch);
+    autoWatch = finished.state;
+    if (finished.again) void noteAltarsClick(screenX, screenY);
+  }
+}
+
+async function rescanAltarsAfterReroll(retried: boolean): Promise<void> {
+  const title = "Path of Exile 2";
+  const area = calibration.altars;
+  if (!area || !windowsHost) return;
+  const path = scanCapturePath(scanSessions.id() + 1);
+  try {
+    const ok = experimentalCaptureOn() && captureClient
+      ? await experimentalAltarsCrop(path, area.rect)
+      : await altarsCropFromFull(title, path, area.rect);
+    if (!ok) throw new Error("Ritual Favours window not found");
+    autoWatch = beginAutoCapture(autoWatch, {
+      tooltip: null,
+      grid: area.grid ? gridInRegion(area.grid, area.rect) : null,
+    });
+    const png = await readFile(path);
+    lastScanPicture = png;
+    const origin = lastGameWindow ?? { x: 0, y: 0, width: area.windowWidth, height: area.windowHeight };
+    pendingAutoCapture = {
+      kind: "altars",
+      path,
+      capture: {
+        x: origin.x + area.rect.x,
+        y: origin.y + area.rect.y,
+        width: area.rect.width,
+        height: area.rect.height,
+        path,
+        title,
+        dpiScale: area.dpiScale,
+      },
+    };
+    if (settings.debugShot) pendingShotFrame = png;
+    watchState = { misses: 0, lastHash: null, lastKind: "altars", showing: true };
+    autoWatch = { ...autoWatch, showing: "altars", openedAt: Date.now() };
+    startEscapePoll();
+    autoScanFound = false;
+    await handleHotkey("auto");
+    autoWatch = endAutoCapture(autoWatch);
+    pendingAutoCapture = null;
+    if (!autoScanFound) throw new Error("Ritual Favours scan found no prices");
+    autoWatch = noteAutoScanResult(autoWatch, "altars", true, Date.now(), null, null);
+  } catch (error) {
+    autoWatch = endAutoCapture(autoWatch);
+    const message = error instanceof Error ? error.message : String(error);
+    logEvent(`altars reroll scan failed: ${message}`);
+    if (!retried) {
+      await delay(180);
+      await rescanAltarsAfterReroll(true);
+      return;
+    }
+    autoWatch = noteAutoScanResult(autoWatch, "altars", false, Date.now(), null, null);
+    confirmState = noteFalseTrigger(confirmState, "altars", Date.now());
+    hideAutoOverlay("altars reroll failed");
+    logEvent("altars reroll left no prices after one retry");
+  }
 }
 
 async function captureFocusedWindow(title: string, imagePath: string): Promise<{ x: number; y: number; width: number; height: number; path: string; title: string }> {
@@ -2079,6 +2543,7 @@ async function captureFocusedWindow(title: string, imagePath: string): Promise<{
     }
     if (!scanSessions.canDraw(epoch)) throw new Error("The previous reward scan was abandoned.");
     activeCapture = capture;
+    overlay?.setGameWindow({ x: capture.x, y: capture.y, width: capture.width, height: capture.height });
     if (settings.debugShot) pendingShotFrame = await readFile(capture.path);
     if (!autoOverlay) overlay?.showScanning(capture);
     startEscapePoll();
@@ -2295,8 +2760,9 @@ function makePluginHost(pluginId: string, setTray: (items: TrayMenuItem[]) => vo
         if (!scanSessionIsCurrent(currentScanSession()) || scanDismissed) return;
         const result = scan as ScanResult;
         const ritual = scan as RitualScanResult;
-        const rumourScan = Boolean(result?.badges?.some((badge) => (badge as { rumour?: boolean }).rumour));
-        const ritualScan = Array.isArray(ritual?.items) && !result?.rows;
+        const routeKind = autoOverlay ? classifyAutoResult(activeRoute ?? watchState.lastKind) : null;
+        const rumourScan = routeKind === "logbook" || Boolean(result?.badges?.some((badge) => (badge as { rumour?: boolean }).rumour));
+        const ritualScan = routeKind === "altars" || (Array.isArray(ritual?.items) && !result?.rows);
         const priced = result?.rows && result?.badges && !rumourScan
           ? applyRecommendation(result, prices?.poe2?.lines ?? [], recommendSettingsFrom(settings))
           : result;
@@ -2323,8 +2789,28 @@ function makePluginHost(pluginId: string, setTray: (items: TrayMenuItem[]) => vo
           && lastDrawnCapture.x === capture.x && lastDrawnCapture.y === capture.y
           && lastDrawnCapture.width === capture.width && lastDrawnCapture.height === capture.height) {
           scanDecision = "skipped same";
+          autoScanFound = true;
           overlay?.clearTarget();
           noteShotResult(priced, "skipped same");
+          return;
+        }
+        if (autoOverlay && rumourScan && !priced.found) {
+          scanDecision = "suppressed";
+          overlay?.hide();
+          clearRememberedDraw();
+          autoScanFound = false;
+          tooltipMemory = { rect: lastMapRect, failed: true, signature: tooltipMemory.signature };
+          noteShotResult(priced, `suppressed: ${priced.status ?? "Uncharted Waters tooltip not read"}`);
+          logEvent(`automatic logbook scan stayed silent: ${priced.status ?? "Uncharted Waters tooltip not read"}`);
+          return;
+        }
+        if (autoOverlay && ritualScan && !priced.found) {
+          scanDecision = "suppressed";
+          autoScanFound = false;
+          overlay?.hide();
+          clearRememberedDraw();
+          noteShotResult(priced, `suppressed: ${priced.status ?? "Ritual Favours window not found"}`);
+          logEvent(`automatic altars scan stayed silent: ${priced.status ?? "Ritual Favours window not found"}`);
           return;
         }
         if (autoOverlay && !priced.found) {
@@ -2337,7 +2823,14 @@ function makePluginHost(pluginId: string, setTray: (items: TrayMenuItem[]) => vo
           return;
         }
         lagMonitor.setActivity("draw");
-        overlay?.ensureAboveGame(false);
+        // Plugins call showScan without awaiting. Record the result before the experimental z-order check yields.
+        autoScanFound = true;
+        let aboveGame = true;
+        if (experimentalCaptureOn() && captureClient && overlay?.nativeHandle()) {
+          aboveGame = await captureClient.aboveGame(overlay.nativeHandle() ?? "").catch(() => false);
+        }
+        overlay?.ensureAboveGame(aboveGame);
+        if (!experimentalCaptureOn()) overlay?.reassertTopmost();
         overlay?.show(capture, priced, autoOverlay ? 0 : settings.overlayTimeoutSeconds);
         if (experimentalCaptureOn() && captureClient && priced.badges?.length) {
           const windowX = captureClient.lastInfo?.x ?? capture.x;
@@ -2479,6 +2972,7 @@ function registerIpc(): void {
     const previousUrl = settings.ninjaBaseUrl;
     const previousLeagues = `${settings.leaguePoe1}|${settings.leaguePoe2}`;
     settings = sanitizeSettings({ ...settings, ...incoming });
+    if (!settings.debugShot) stateShots.clear();
     saveSettingsFile();
     locator?.invalidate();
     applyLoginItem();

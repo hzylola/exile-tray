@@ -2,13 +2,25 @@ const layer = document.getElementById("layer");
 
 window.exileOverlay.onUpdate((payload) => {
   if (payload && payload.keepBadges) {
-    const old = layer.querySelector(".target-hint");
-    if (old) old.remove();
-    if (payload.hint) {
-      const hint = document.createElement("div");
-      hint.className = "pill target-hint";
-      hint.textContent = payload.hint;
-      layer.appendChild(hint);
+    if (Object.prototype.hasOwnProperty.call(payload, "hint")) {
+      const old = layer.querySelector(".target-hint");
+      if (old) old.remove();
+      if (payload.hint) {
+        const hint = document.createElement("div");
+        hint.className = "pill target-hint";
+        hint.textContent = payload.hint;
+        layer.appendChild(hint);
+      }
+    }
+    if (Object.prototype.hasOwnProperty.call(payload, "notice")) {
+      const oldNotice = layer.querySelector(".state-notice");
+      if (oldNotice) oldNotice.remove();
+      if (payload.notice) {
+        const notice = document.createElement("div");
+        notice.className = "pill state-notice";
+        notice.textContent = payload.notice;
+        layer.appendChild(notice);
+      }
     }
     const paintId = payload.paintId;
     requestAnimationFrame(() => {

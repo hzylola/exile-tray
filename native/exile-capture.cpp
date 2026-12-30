@@ -11,11 +11,14 @@
 #define NOMINMAX
 #include <windows.h>
 #include <d3d11.h>
+#include <d3d11_4.h>
 #include <dxgi1_2.h>
 #include <roapi.h>
 #include <winstring.h>
 #include <inspectable.h>
 #include <eventtoken.h>
+#include <windows.graphics.directx.direct3d11.h>
+#include <windows.graphics.capture.h>
 #include <stdio.h>
 #include <stdint.h>
 #include <string.h>
@@ -56,6 +59,9 @@ static const GUID IID_IDirect3DDevice =
     {0xA37624AB, 0x8D5F, 0x4650, {0x9D, 0x3E, 0x9E, 0xAE, 0x3D, 0x9B, 0xC6, 0x70}};
 static const GUID IID_GraphicsCaptureSession =
     {0x814E42A9, 0xF70F, 0x4AD7, {0x93, 0x9B, 0xFD, 0xDC, 0xC6, 0xEB, 0x88, 0x0D}};
+
+using WinRtD3DDevice = ABI::Windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
+using WinRtCaptureSession = ABI::Windows::Graphics::Capture::IGraphicsCaptureSession;
 
 struct IGraphicsCaptureItem : public IInspectable {
     virtual HRESULT STDMETHODCALLTYPE get_DisplayName(HSTRING* value) = 0;
@@ -130,10 +136,17 @@ static double g_lastCaptureMs = 0;
 static ID3D11Device* g_device = nullptr;
 static ID3D11DeviceContext* g_context = nullptr;
 static IInspectable* g_winrtDevice = nullptr;
+static WinRtD3DDevice* g_d3dDevice = nullptr;
+static const char* g_step = "start";
+static bool g_duplicationOnly = false;
 static IDirect3D11CaptureFramePool* g_pool = nullptr;
 static IInspectable* g_session = nullptr;
 static IGraphicsCaptureItem* g_item = nullptr;
 static ID3D11Texture2D* g_gpuFrame = nullptr;
+static UINT g_ownedW = 0;
+static UINT g_ownedH = 0;
+static DXGI_FORMAT g_ownedFormat = DXGI_FORMAT_UNKNOWN;
+static bool g_stepLog = true;
 static IDXGIOutputDuplication* g_dup = nullptr;
 static int g_dupLeft = 0;
 static int g_dupTop = 0;
@@ -143,7 +156,7 @@ static double qpcMs(LONGLONG start, LONGLONG end) {
 }
 
 static void diag(const char* step, HRESULT hr) {
-    char line[512];
+    char line[1024];
     if (hr == 1) snprintf(line, sizeof(line), "%s", step);
     else snprintf(line, sizeof(line), "%s hr=0x%08lX", step, (unsigned long)hr);
     fprintf(stderr, "%s\n", line);
@@ -154,6 +167,30 @@ static void diag(const char* step, HRESULT hr) {
     fprintf(g_log, "%04u-%02u-%02uT%02u:%02u:%02u.%03uZ %s\n",
         now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond, now.wMilliseconds, line);
     fflush(g_log);
+}
+
+static void setStep(const char* step) {
+    g_step = step;
+    // Per-frame steps are logged during startup and when a later error asks for the step.
+    if (g_stepLog) diag(step, 1);
+}
+
+static void logStepOnError() {
+    if (!g_stepLog) diag(g_step, 1);
+}
+
+static LONG WINAPI crashFilter(EXCEPTION_POINTERS* info) {
+    DWORD code = info && info->ExceptionRecord ? info->ExceptionRecord->ExceptionCode : 0;
+    void* address = info && info->ExceptionRecord ? info->ExceptionRecord->ExceptionAddress : nullptr;
+    HMODULE module = nullptr;
+    char name[MAX_PATH] = "unknown";
+    if (address && GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCSTR)address, &module) && module) {
+        GetModuleFileNameA(module, name, MAX_PATH);
+    }
+    char line[768];
+    snprintf(line, sizeof(line), "crash step %s code 0x%08lX module %s address %p", g_step, (unsigned long)code, name, address);
+    diag(line, 1);
+    return EXCEPTION_EXECUTE_HANDLER;
 }
 
 static void openLog() {
@@ -190,6 +227,10 @@ static void releaseWgc() {
     if (g_pool) { g_pool->Release(); g_pool = nullptr; }
     if (g_item) { g_item->Release(); g_item = nullptr; }
     if (g_gpuFrame) { g_gpuFrame->Release(); g_gpuFrame = nullptr; }
+    g_ownedW = 0;
+    g_ownedH = 0;
+    g_ownedFormat = DXGI_FORMAT_UNKNOWN;
+    g_stepLog = true;
 }
 
 static void releaseDup() {
@@ -197,13 +238,15 @@ static void releaseDup() {
 }
 
 static void releaseDevice() {
+    if (g_d3dDevice) { g_d3dDevice->Release(); g_d3dDevice = nullptr; }
     if (g_winrtDevice) { g_winrtDevice->Release(); g_winrtDevice = nullptr; }
     if (g_context) { g_context->Release(); g_context = nullptr; }
     if (g_device) { g_device->Release(); g_device = nullptr; }
 }
 
 static bool ensureDevice() {
-    if (g_device) return true;
+    if (g_device && g_d3dDevice) return true;
+    setStep("D3D11CreateDevice");
     UINT flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
     D3D_FEATURE_LEVEL level;
     HRESULT hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, flags, nullptr, 0, D3D11_SDK_VERSION, &g_device, &level, &g_context);
@@ -216,18 +259,43 @@ static bool ensureDevice() {
         g_error = "D3D11 device failed";
         return false;
     }
+    ID3D11Multithread* multithread = nullptr;
+    if (SUCCEEDED(g_context->QueryInterface(__uuidof(ID3D11Multithread), (void**)&multithread)) && multithread) {
+        multithread->SetMultithreadProtected(TRUE);
+        multithread->Release();
+        diag("D3D multithread protection on", 1);
+    } else {
+        diag("D3D multithread protection unavailable", 1);
+    }
     IDXGIDevice* dxgi = nullptr;
+    setStep("QueryInterface IDXGIDevice");
     hr = g_device->QueryInterface(__uuidof(IDXGIDevice), (void**)&dxgi);
     if (FAILED(hr)) {
+        diag("DXGI device missing", hr);
         g_error = "DXGI device missing";
         return false;
     }
+    setStep("CreateDirect3D11DeviceFromDXGIDevice");
     hr = CreateDirect3D11DeviceFromDXGIDevice(dxgi, &g_winrtDevice);
     dxgi->Release();
-    if (FAILED(hr)) {
+    if (FAILED(hr) || !g_winrtDevice) {
+        diag("WinRT D3D device failed", hr);
         g_error = "WinRT D3D device failed";
         return false;
     }
+    // CreateDirect3D11DeviceFromDXGIDevice returns IInspectable. The frame pool
+    // needs IDirect3DDevice, so query that interface before the first WGC call.
+    setStep("QueryInterface IDirect3DDevice");
+    hr = g_winrtDevice->QueryInterface(__uuidof(WinRtD3DDevice), (void**)&g_d3dDevice);
+    if (FAILED(hr) || !g_d3dDevice) {
+        hr = g_winrtDevice->QueryInterface(IID_IDirect3DDevice, (void**)&g_d3dDevice);
+    }
+    if (FAILED(hr) || !g_d3dDevice) {
+        diag("IDirect3DDevice QueryInterface failed", hr);
+        g_error = "IDirect3DDevice QueryInterface failed";
+        return false;
+    }
+    diag("IDirect3DDevice ready", 1);
     return true;
 }
 
@@ -326,42 +394,96 @@ static void applyMasks(std::vector<uint8_t>& frame, int width, int height) {
     }
 }
 
+static bool copyOwnedTexture(ID3D11Texture2D* source) {
+    D3D11_TEXTURE2D_DESC desc {};
+    source->GetDesc(&desc);
+    if (!g_gpuFrame || g_ownedW != desc.Width || g_ownedH != desc.Height || g_ownedFormat != desc.Format) {
+        desc.Usage = D3D11_USAGE_DEFAULT;
+        desc.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+        desc.CPUAccessFlags = 0;
+        desc.MiscFlags = 0;
+        desc.MipLevels = 1;
+        ID3D11Texture2D* owned = nullptr;
+        HRESULT hr = g_device->CreateTexture2D(&desc, nullptr, &owned);
+        if (FAILED(hr) || !owned) {
+            logStepOnError();
+            diag("owned WGC texture failed", hr);
+            return false;
+        }
+        if (g_gpuFrame) g_gpuFrame->Release();
+        g_gpuFrame = owned;
+        g_ownedW = desc.Width;
+        g_ownedH = desc.Height;
+        g_ownedFormat = desc.Format;
+    }
+    g_context->CopyResource(g_gpuFrame, source);
+    return true;
+}
+
+static void closeCaptureFrame(IDirect3D11CaptureFrame* frame) {
+    if (!frame) return;
+    static const GUID IID_IClosable = {0x30D5A829, 0x7FA4, 0x4026, {0x83, 0xBB, 0xD7, 0x5B, 0xAE, 0x4E, 0xA9, 0x9E}};
+    IUnknown* closable = nullptr;
+    if (SUCCEEDED(frame->QueryInterface(IID_IClosable, (void**)&closable)) && closable) {
+        struct IClosable : IInspectable { virtual HRESULT STDMETHODCALLTYPE Close() = 0; };
+        ((IClosable*)closable)->Close();
+        closable->Release();
+    }
+    frame->Release();
+}
+
 static bool pullWgcFrame() {
     if (!g_pool) return false;
+    setStep("WGC TryGetNextFrame");
     IDirect3D11CaptureFrame* latest = nullptr;
     for (int i = 0; i < 8; i++) {
         IDirect3D11CaptureFrame* frame = nullptr;
         HRESULT hr = g_pool->TryGetNextFrame(&frame);
-        if (FAILED(hr) || !frame) break;
-        if (latest) latest->Release();
+        if (FAILED(hr)) {
+            diag("WGC TryGetNextFrame failed", hr);
+            break;
+        }
+        if (!frame) break;
+        if (latest) closeCaptureFrame(latest);
         latest = frame;
     }
     if (!latest) return g_gpuFrame != nullptr;
     IInspectable* surface = nullptr;
+    setStep("WGC get_Surface");
     HRESULT hr = latest->get_Surface(&surface);
     SizeInt32 content {};
     latest->get_ContentSize(&content);
-    latest->Release();
     if (FAILED(hr) || !surface) {
+        closeCaptureFrame(latest);
+        logStepOnError();
         diag("WGC surface missing", hr);
         return g_gpuFrame != nullptr;
     }
     IDirect3DDxgiInterfaceAccess* access = nullptr;
+    setStep("WGC QueryInterface IDirect3DDxgiInterfaceAccess");
     hr = surface->QueryInterface(IID_IDirect3DDxgiInterfaceAccess, (void**)&access);
     surface->Release();
     if (FAILED(hr) || !access) {
+        closeCaptureFrame(latest);
+        logStepOnError();
         diag("IDirect3DDxgiInterfaceAccess missing", hr);
         return g_gpuFrame != nullptr;
     }
     ID3D11Texture2D* texture = nullptr;
+    setStep("WGC GetInterface ID3D11Texture2D");
     hr = access->GetInterface(__uuidof(ID3D11Texture2D), (void**)&texture);
     access->Release();
     if (FAILED(hr) || !texture) {
+        closeCaptureFrame(latest);
+        logStepOnError();
         diag("WGC texture missing", hr);
         return g_gpuFrame != nullptr;
     }
-    if (g_gpuFrame) g_gpuFrame->Release();
-    g_gpuFrame = texture;
+    setStep("WGC copy owned texture");
+    bool copied = copyOwnedTexture(texture);
+    texture->Release();
+    closeCaptureFrame(latest);
+    if (!copied) return g_gpuFrame != nullptr;
     if (content.Width > 0 && content.Height > 0) {
         g_contentW = content.Width;
         g_contentH = content.Height;
@@ -401,11 +523,13 @@ static void fitClientCrop() {
 static bool startWgc(HWND hwnd) {
     releaseWgc();
     if (!ensureDevice()) return false;
+    setStep("WGC start");
     HSTRING itemClass = nullptr;
     HSTRING poolClass = nullptr;
     WindowsCreateString(L"Windows.Graphics.Capture.GraphicsCaptureItem", 44, &itemClass);
     WindowsCreateString(L"Windows.Graphics.Capture.Direct3D11CaptureFramePool", 51, &poolClass);
     IGraphicsCaptureItemInterop* interop = nullptr;
+    setStep("WGC RoGetActivationFactory item");
     HRESULT hr = RoGetActivationFactory(itemClass, IID_IGraphicsCaptureItemInterop, (void**)&interop);
     WindowsDeleteString(itemClass);
     if (FAILED(hr) || !interop) {
@@ -414,6 +538,7 @@ static bool startWgc(HWND hwnd) {
         g_error = "Graphics Capture is not available";
         return false;
     }
+    setStep("WGC CreateForWindow");
     hr = interop->CreateForWindow(hwnd, IID_IGraphicsCaptureItem, (void**)&g_item);
     interop->Release();
     if (FAILED(hr) || !g_item) {
@@ -423,6 +548,7 @@ static bool startWgc(HWND hwnd) {
         return false;
     }
     SizeInt32 size {};
+    setStep("WGC get_Size");
     g_item->get_Size(&size);
     if (size.Width < 64 || size.Height < 64) {
         WindowsDeleteString(poolClass);
@@ -430,6 +556,7 @@ static bool startWgc(HWND hwnd) {
         return false;
     }
     IDirect3D11CaptureFramePoolStatics2* statics = nullptr;
+    setStep("WGC RoGetActivationFactory pool");
     hr = RoGetActivationFactory(poolClass, IID_IDirect3D11CaptureFramePoolStatics2, (void**)&statics);
     WindowsDeleteString(poolClass);
     if (FAILED(hr) || !statics) {
@@ -437,19 +564,22 @@ static bool startWgc(HWND hwnd) {
         g_error = "Free-threaded frame pool is not available";
         return false;
     }
-    hr = statics->CreateFreeThreaded(g_winrtDevice, 87, 2, size, &g_pool);
+    setStep("WGC CreateFreeThreaded");
+    hr = statics->CreateFreeThreaded(reinterpret_cast<IInspectable*>(g_d3dDevice), 87, 2, size, &g_pool);
     statics->Release();
     if (FAILED(hr) || !g_pool) {
         diag("CreateFreeThreaded failed", hr);
         g_error = "CreateFreeThreaded failed";
         return false;
     }
+    setStep("WGC CreateCaptureSession");
     hr = g_pool->CreateCaptureSession(g_item, &g_session);
     if (FAILED(hr) || !g_session) {
         diag("CreateCaptureSession failed", hr);
         g_error = "Capture session failed";
         return false;
     }
+    setStep("WGC cursor and border");
     IGraphicsCaptureSession2* session2 = nullptr;
     if (SUCCEEDED(g_session->QueryInterface(IID_IGraphicsCaptureSession2, (void**)&session2)) && session2) {
         session2->put_IsCursorCaptureEnabled(0);
@@ -460,17 +590,18 @@ static bool startWgc(HWND hwnd) {
         session3->put_IsBorderRequired(0);
         session3->Release();
     }
-    // StartCapture lives on IGraphicsCaptureSession.
-    struct IGraphicsCaptureSessionStart : IInspectable {
-        virtual HRESULT STDMETHODCALLTYPE StartCapture() = 0;
-    };
-    IGraphicsCaptureSessionStart* starter = nullptr;
-    hr = g_session->QueryInterface(IID_GraphicsCaptureSession, (void**)&starter);
+    WinRtCaptureSession* starter = nullptr;
+    setStep("WGC QueryInterface IGraphicsCaptureSession");
+    hr = g_session->QueryInterface(__uuidof(WinRtCaptureSession), (void**)&starter);
+    if (FAILED(hr) || !starter) {
+        hr = g_session->QueryInterface(IID_GraphicsCaptureSession, (void**)&starter);
+    }
     if (FAILED(hr) || !starter) {
         diag("StartCapture interface missing", hr);
         g_error = "StartCapture interface missing";
         return false;
     }
+    setStep("WGC StartCapture");
     hr = starter->StartCapture();
     starter->Release();
     if (FAILED(hr)) {
@@ -481,13 +612,15 @@ static bool startWgc(HWND hwnd) {
     g_contentW = size.Width;
     g_contentH = size.Height;
     fitClientCrop();
-    // Wait briefly for the first frame. Later reads reuse the GPU texture.
-    for (int i = 0; i < 40; i++) {
+    // First frames can arrive after the session starts. Wait up to 1.5 seconds.
+    setStep("WGC first frame wait");
+    for (int i = 0; i < 75; i++) {
         if (pullWgcFrame() && g_gpuFrame) {
             diag("WGC first frame", 1);
+            g_stepLog = false;
             return true;
         }
-        Sleep(5);
+        Sleep(20);
     }
     diag("Graphics Capture produced no frame", 1);
     g_error = "Graphics Capture produced no frame";
@@ -497,15 +630,23 @@ static bool startWgc(HWND hwnd) {
 static bool startDuplication(HWND hwnd) {
     releaseDup();
     if (!ensureDevice()) return false;
+    setStep("duplication start");
     int x, y, w, h;
     UINT dpi;
     if (!clientGeometry(hwnd, &x, &y, &w, &h, &dpi)) return false;
     IDXGIDevice* dxgi = nullptr;
-    if (FAILED(g_device->QueryInterface(__uuidof(IDXGIDevice), (void**)&dxgi))) return false;
+    HRESULT hr = g_device->QueryInterface(__uuidof(IDXGIDevice), (void**)&dxgi);
+    if (FAILED(hr)) {
+        diag("duplication DXGI device missing", hr);
+        return false;
+    }
     IDXGIAdapter* adapter = nullptr;
-    HRESULT hr = dxgi->GetAdapter(&adapter);
+    hr = dxgi->GetAdapter(&adapter);
     dxgi->Release();
-    if (FAILED(hr)) return false;
+    if (FAILED(hr)) {
+        diag("duplication GetAdapter failed", hr);
+        return false;
+    }
     IDXGIOutput* chosen = nullptr;
     for (UINT i = 0; ; i++) {
         IDXGIOutput* output = nullptr;
@@ -523,38 +664,63 @@ static bool startDuplication(HWND hwnd) {
     }
     adapter->Release();
     if (!chosen) {
+        diag("duplication no display output", 1);
         g_error = "No display output for the game window";
         return false;
     }
     IDXGIOutput1* output1 = nullptr;
     hr = chosen->QueryInterface(__uuidof(IDXGIOutput1), (void**)&output1);
     chosen->Release();
-    if (FAILED(hr)) return false;
-    hr = output1->DuplicateOutput(g_device, &g_dup);
-    output1->Release();
     if (FAILED(hr)) {
+        diag("duplication IDXGIOutput1 missing", hr);
+        return false;
+    }
+    for (int attempt = 0; attempt < 4; attempt++) {
+        setStep("duplication DuplicateOutput");
+        hr = output1->DuplicateOutput(g_device, &g_dup);
+        if (SUCCEEDED(hr) && g_dup) break;
+        diag("DuplicateOutput failed", hr);
+        g_dup = nullptr;
+        if (hr != DXGI_ERROR_NOT_CURRENTLY_AVAILABLE && hr != DXGI_ERROR_ACCESS_LOST && hr != E_ACCESSDENIED && hr != DXGI_ERROR_SESSION_DISCONNECTED) break;
+        Sleep(40);
+    }
+    output1->Release();
+    if (FAILED(hr) || !g_dup) {
         g_error = "Desktop Duplication failed";
         return false;
     }
+    diag("duplication ready", 1);
     g_width = w;
     g_height = h;
     return true;
 }
 
-static bool pullDuplicationFrame() {
+static bool pullDuplicationFrame(UINT timeoutMs) {
     if (!g_dup || !g_hwnd) return false;
     int x, y, w, h;
     UINT dpi;
     if (!clientGeometry(g_hwnd, &x, &y, &w, &h, &dpi)) return false;
     DXGI_OUTDUPL_FRAME_INFO info {};
     IDXGIResource* resource = nullptr;
-    HRESULT hr = g_dup->AcquireNextFrame(16, &info, &resource);
-    if (hr == DXGI_ERROR_WAIT_TIMEOUT) return !g_frame.empty();
+    setStep("duplication AcquireNextFrame");
+    HRESULT hr = g_dup->AcquireNextFrame(timeoutMs, &info, &resource);
+    if (hr == DXGI_ERROR_WAIT_TIMEOUT) return false;
     if (FAILED(hr)) {
+        logStepOnError();
+        diag("AcquireNextFrame failed", hr);
         releaseDup();
         if (!startDuplication(g_hwnd)) return false;
-        hr = g_dup->AcquireNextFrame(16, &info, &resource);
-        if (FAILED(hr)) return !g_frame.empty();
+        hr = g_dup->AcquireNextFrame(timeoutMs, &info, &resource);
+        if (FAILED(hr)) {
+            logStepOnError();
+            diag("AcquireNextFrame retry failed", hr);
+            return false;
+        }
+    }
+    if (info.LastPresentTime.QuadPart == 0) {
+        if (resource) resource->Release();
+        g_dup->ReleaseFrame();
+        return false;
     }
     ID3D11Texture2D* texture = nullptr;
     hr = resource->QueryInterface(__uuidof(ID3D11Texture2D), (void**)&texture);
@@ -592,7 +758,8 @@ static bool refreshFrame() {
         ok = g_gpuFrame != nullptr;
         if (ok) fitClientCrop();
     } else if (g_method == "duplication") {
-        ok = pullDuplicationFrame();
+        ok = pullDuplicationFrame(g_frame.empty() ? 1500 : 16);
+        if (!ok && !g_frame.empty()) ok = true;
     }
     QueryPerformanceCounter(&end);
     g_lastCaptureMs = qpcMs(start.QuadPart, end.QuadPart);
@@ -676,18 +843,30 @@ static bool attachTitle(const std::string& title) {
     g_screenY = y;
     g_dpi = dpi;
     diag("attach window found", 1);
-    if (startWgc(hwnd)) {
+    if (!g_duplicationOnly && startWgc(hwnd)) {
         g_method = "wgc";
         fitClientCrop();
         diag("attach wgc", 1);
         return true;
     }
-    std::string wgcError = g_error;
-    diag("WGC attach failed, trying duplication", 1);
-    if (startDuplication(hwnd) && pullDuplicationFrame()) {
-        g_method = "duplication";
-        diag("attach duplication", 1);
-        return true;
+    std::string wgcError = g_duplicationOnly ? "duplication-only mode" : g_error;
+    diag(g_duplicationOnly ? "duplication-only attach" : "WGC attach failed, trying duplication", 1);
+    if (startDuplication(hwnd)) {
+        DWORD started = GetTickCount();
+        bool got = false;
+        while (GetTickCount() - started < 1500) {
+            if (pullDuplicationFrame(100) && !g_frame.empty()) {
+                got = true;
+                break;
+            }
+            Sleep(10);
+        }
+        if (got) {
+            g_method = "duplication";
+            diag("attach duplication", 1);
+            g_stepLog = false;
+            return true;
+        }
     }
     g_error = wgcError + "; " + g_error;
     g_method = "none";
@@ -706,7 +885,11 @@ static std::vector<std::string> split(const std::string& line) {
     return parts;
 }
 
-int main() {
+int main(int argc, char** argv) {
+    for (int i = 1; i < argc; i++) {
+        if (argv[i] && strcmp(argv[i], "--duplication") == 0) g_duplicationOnly = true;
+    }
+    SetUnhandledExceptionFilter(crashFilter);
     SetPriorityClass(GetCurrentProcess(), BELOW_NORMAL_PRIORITY_CLASS);
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
     QueryPerformanceFrequency(&g_qpcFreq);
@@ -724,6 +907,7 @@ int main() {
     _setmode(_fileno(stdout), _O_BINARY);
     setvbuf(stdout, nullptr, _IONBF, 0);
     openLog();
+    if (g_duplicationOnly) diag("duplication-only mode", 1);
     if (FAILED(ro) && ro != RPC_E_CHANGED_MODE) diag("RoInitialize failed", ro);
     else diag("RoInitialize", ro);
 

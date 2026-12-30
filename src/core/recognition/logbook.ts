@@ -96,11 +96,14 @@ export async function scanLogbookImage(
   bytes: Buffer,
   ocr: OcrEngine,
   table: RumourEntry[] = DEFAULT_RUMOURS,
+  knownTooltip: Rect | null = null,
 ): Promise<LogbookScanResult> {
   const started = Date.now();
   const image = decodeImage(bytes);
   const detectStarted = Date.now();
-  const tooltip = findLogbookTooltip(image);
+  // A known rect is already in this image. Searching again rejects a tooltip
+  // that fills a tight crop, which is what the 0.5.5 auto path sent.
+  const tooltip = usableTooltip(image, knownTooltip) ?? findLogbookTooltip(image);
   const detectMs = Date.now() - detectStarted;
   if (!tooltip) {
     return emptyLogbook(image, started, detectMs, "Uncharted Waters tooltip not found");
@@ -448,6 +451,19 @@ function largestParchmentBox(mask: Uint8Array, width: number, height: number): R
     }
   }
   return best;
+}
+
+function usableTooltip(image: Raster, known: Rect | null): Rect | null {
+  if (!known) return null;
+  if (known.width < 24 || known.height < 24) return null;
+  if (known.x < 0 || known.y < 0) return null;
+  if (known.x + known.width > image.width + 2 || known.y + known.height > image.height + 2) return null;
+  return {
+    x: Math.max(0, Math.round(known.x)),
+    y: Math.max(0, Math.round(known.y)),
+    width: Math.min(image.width - Math.max(0, Math.round(known.x)), Math.round(known.width)),
+    height: Math.min(image.height - Math.max(0, Math.round(known.y)), Math.round(known.height)),
+  };
 }
 
 function pad(image: Raster, rect: Rect, amount: number): Rect {

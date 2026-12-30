@@ -1,4 +1,4 @@
-import { locateFavoursGrid } from "./recognition/altars/grid.js";
+import { FavoursGrid, locateFavoursGrid } from "./recognition/altars/grid.js";
 import { Raster } from "./recognition/image.js";
 import { findLogbookTooltip, findRumourRows } from "./recognition/logbook.js";
 import { detectRuneshapePanelDetailed } from "./recognition/panel.js";
@@ -28,10 +28,61 @@ function logbookRegion(image: Raster): boolean {
   return findRumourRows(image, tooltip).length >= 2;
 }
 
+/** A saved tooltip crop still shows the rumour box. The 22% width gate does not apply here. */
+export function logbookTooltipStillOpen(image: Raster): boolean {
+  return logbookRegion(image);
+}
+
 function altarsRegion(image: Raster): boolean {
   if (darkShare(image) < 0.28) return false;
   // A dark map can pass a loose edge count. The Favours grid itself has to lock.
-  return locateFavoursGrid(image) != null || (image.width < 900 && cellEdges(image) >= 8);
+  return locateFavoursGrid(image) != null;
+}
+
+/**
+ * Cheap check that a cropped Altars frame still shows the saved Favours grid.
+ * This samples the saved cell lines. It does not search for the grid again.
+ */
+export function savedGridStillPresent(image: Raster, grid: FavoursGrid): boolean {
+  if (!(grid.cell > 8) || grid.columns < 4 || grid.rows < 4) return false;
+  if (grid.x < -2 || grid.y < -2) return false;
+  if (grid.x + grid.columns * grid.cell > image.width + grid.cell) return false;
+  if (grid.y + grid.rows * grid.cell > image.height + grid.cell) return false;
+  if (darkShare(image) < 0.22) return false;
+  let hits = 0;
+  let total = 0;
+  for (let column = 0; column <= grid.columns; column++) {
+    const x = Math.round(grid.x + column * grid.cell);
+    if (x < 1 || x >= image.width - 1) continue;
+    for (let row = 0; row < grid.rows; row++) {
+      const y = Math.round(grid.y + (row + 0.5) * grid.cell);
+      if (y < 1 || y >= image.height - 1) continue;
+      total += 1;
+      if (lineContrast(image, x, y, true)) hits += 1;
+    }
+  }
+  for (let row = 0; row <= grid.rows; row++) {
+    const y = Math.round(grid.y + row * grid.cell);
+    if (y < 1 || y >= image.height - 1) continue;
+    for (let column = 0; column < grid.columns; column++) {
+      const x = Math.round(grid.x + (column + 0.5) * grid.cell);
+      if (x < 1 || x >= image.width - 1) continue;
+      total += 1;
+      if (lineContrast(image, x, y, false)) hits += 1;
+    }
+  }
+  return total > 0 && hits / total >= 0.42;
+}
+
+function lineContrast(image: Raster, x: number, y: number, vertical: boolean): boolean {
+  const at = (px: number, py: number) => {
+    const i = (py * image.width + px) * 4;
+    return (image.data[i] + image.data[i + 1] + image.data[i + 2]) / 3;
+  };
+  const line = at(x, y);
+  const inside = vertical ? at(Math.min(image.width - 1, x + 3), y) : at(x, Math.min(image.height - 1, y + 3));
+  const outside = vertical ? at(Math.max(0, x - 3), y) : at(x, Math.max(0, y - 3));
+  return Math.abs(line - inside) > 8 || Math.abs(line - outside) > 8 || line > inside + 4;
 }
 
 function parchmentShare(image: Raster): number {
@@ -84,19 +135,3 @@ function rewardBands(image: Raster): number {
   return bands;
 }
 
-function cellEdges(image: Raster): number {
-  const colEdge = new Array<number>(image.width).fill(0);
-  const rows = Math.max(1, Math.floor(image.height / 2));
-  for (let y = 1; y < image.height - 1; y += 2) {
-    for (let x = 1; x < image.width; x++) {
-      const i = (y * image.width + x) * 4;
-      const j = (y * image.width + x - 1) * 4;
-      const lum = (image.data[i] + image.data[i + 1] + image.data[i + 2]) / 3;
-      const prev = (image.data[j] + image.data[j + 1] + image.data[j + 2]) / 3;
-      if (Math.abs(lum - prev) > 16) colEdge[x] += 1;
-    }
-  }
-  let strong = 0;
-  for (let x = 1; x < image.width; x++) if (colEdge[x] > rows / 5) strong += 1;
-  return strong;
-}

@@ -25,11 +25,22 @@ export interface TriggeredScan {
   imageHeight: number;
 }
 
+export interface CheckedFrame {
+  at: string;
+  frame: Buffer;
+  route: string;
+  decision: string;
+  reason: string;
+  imageWidth: number;
+  imageHeight: number;
+}
+
 const LIMIT = 5;
 
 /** Last triggered scans, kept in memory until the state-shot key is pressed. */
 export class StateShotBuffer {
   private readonly items: TriggeredScan[] = [];
+  private latest: CheckedFrame | null = null;
 
   push(scan: TriggeredScan): void {
     this.items.push(scan);
@@ -44,6 +55,21 @@ export class StateShotBuffer {
 
   snapshot(): TriggeredScan[] {
     return this.items.map((item) => ({ ...item, frame: Buffer.from(item.frame), badges: item.badges.map((badge) => ({ ...badge, anchor: { ...badge.anchor } })) }));
+  }
+
+  /** Latest cheap check, including a rejection or a tick that never scanned. */
+  rememberCheck(check: CheckedFrame): void {
+    this.latest = { ...check, frame: Buffer.from(check.frame) };
+  }
+
+  latestCheck(): CheckedFrame | null {
+    if (!this.latest) return null;
+    return { ...this.latest, frame: Buffer.from(this.latest.frame) };
+  }
+
+  clear(): void {
+    this.items.length = 0;
+    this.latest = null;
   }
 
   get size(): number {

@@ -31,7 +31,8 @@ describe("0.5.5 experimental capture default", () => {
     expect(source).toContain("windowsHost.probe(title, path, 640)");
     expect(source).toContain("windowsHost.region(title, path, check.rect)");
     expect(source).toContain("captureFullPng");
-    expect(source).toContain("Experimental version hit an error. Switched to the safe version.");
+    expect(source).toContain("Experimental version hit an error");
+    expect(source).toContain("Switched to the safe version.");
     expect(source).toContain("overlay?.showStatus(lastNotice, 3)");
     expect(source).toContain("focus game gained");
     expect(source).toContain("focus game lost");
@@ -57,7 +58,7 @@ describe("0.5.5 experimental capture default", () => {
     expect(client).toContain("this.chunks.push(chunk)");
     const overlay = readFileSync(join(root, "src/main/overlay.ts"), "utf8");
     const status = overlay.slice(overlay.indexOf("showStatus("), overlay.indexOf("destroy("));
-    expect(status).toContain("reassertTopmost");
+    expect(status).toContain("showNotice");
     const options = readFileSync(join(root, "src/renderer/app.js"), "utf8");
     expect(options).toContain("Experimental version");
     expect(options).toContain("experimental-capture");

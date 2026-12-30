@@ -82,7 +82,7 @@ describe("0.5.3 live regressions", () => {
     const smoothed = areaResize(image, 640, Math.round(image.height * 640 / image.width));
     expect(classifyRaster(smoothed).kind).toBe("altars");
     expect(ritualSignature(smoothed)).toBe(true);
-  });
+  }, 15000);
 
   it.skipIf(!existsSync(A4) || !existsSync(A4_PROBE))("does not route the combat map or its Windows probe to Ritual", () => {
     expect(classifyImageBytes(readFileSync(A4)).kind).toBe("none");

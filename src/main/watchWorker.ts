@@ -7,10 +7,12 @@ import { favoursCues } from "../core/windowCues.js";
 import { cropRaster, decodeImage, encodePng, Raster } from "../core/recognition/image.js";
 import { detectRuneshapePanelDetailed, expectedPanelRect } from "../core/recognition/panel.js";
 import { findLogbookTooltip } from "../core/recognition/logbook.js";
+import { probeTooltip } from "../core/autoWatch.js";
 import { locateFavoursGrid } from "../core/recognition/altars/grid.js";
 import { Rect } from "../core/recognition/image.js";
 import { sampleFrame } from "../core/frameSignature.js";
-import { regionStillMatches } from "../core/regionMatch.js";
+import { regionStillMatches, savedGridStillPresent } from "../core/regionMatch.js";
+import { FavoursGrid } from "../core/recognition/altars/grid.js";
 import { cheapTargetFromImage } from "../core/cheapTarget.js";
 import { SavedArea } from "../core/calibration.js";
 
@@ -28,6 +30,7 @@ interface WatchMessage {
   expedition?: SavedArea | null;
   altars?: SavedArea | null;
   rect?: Rect;
+  grid?: FavoursGrid | null;
 }
 
 function send(message: unknown): void {
@@ -49,6 +52,9 @@ process.on("message", (message: WatchMessage) => {
         { expedition: message.expedition ?? null, altars: message.altars ?? null },
       );
       const signature = sampleFrame(image);
+      const seen = checked.target === "map"
+        ? probeTooltip(image, { width: message.windowWidth ?? image.width, height: message.windowHeight ?? image.height })
+        : { tooltip: null, signature: null };
       send({
         type: "watch-result",
         requestId: message.requestId,
@@ -61,6 +67,8 @@ process.on("message", (message: WatchMessage) => {
         matches: Boolean(checked.target),
         target: checked.target,
         cues: checked.cues,
+        tooltip: seen.tooltip,
+        tooltipSamples: seen.signature?.samples ?? [],
         elapsedMs: 0,
       });
     } catch (error) {
@@ -79,6 +87,7 @@ process.on("message", (message: WatchMessage) => {
         hash: "",
         samples: [],
         region,
+        grid: null,
         width: image.width,
         height: image.height,
         matches: Boolean(region),
@@ -117,6 +126,7 @@ process.on("message", (message: WatchMessage) => {
       const image = decodeImage(readFileSync(message.imagePath));
       const kind = message.kind ?? "none";
       let region: Rect | null = null;
+      let grid = null as ReturnType<typeof locateFavoursGrid>;
       if (kind === "expedition" && runeshapePresent(image)) {
         const panel = detectRuneshapePanelDetailed(image).detection?.panel ?? expectedPanelRect(image);
         // The reward reader scales the book with window height, so the scan crop
@@ -130,7 +140,7 @@ process.on("message", (message: WatchMessage) => {
         };
       }
       if (kind === "altars" && favoursCues(image).open) {
-        const grid = locateFavoursGrid(image);
+        grid = locateFavoursGrid(image);
         if (grid) {
           const x = Math.max(0, Math.round(grid.x) - 80);
           const y = Math.max(0, Math.round(grid.y) - 140);
@@ -149,9 +159,32 @@ process.on("message", (message: WatchMessage) => {
         hash: "",
         samples: [],
         region,
+        grid,
         width: image.width,
         height: image.height,
         matches: Boolean(region),
+        elapsedMs: 0,
+      });
+    } catch (error) {
+      send({ type: "watch-error", requestId: message.requestId, message: error instanceof Error ? error.message : String(error) });
+    }
+    return;
+  }
+  if (message.type === "grid" && message.imagePath && message.grid) {
+    try {
+      const image = decodeImage(readFileSync(message.imagePath));
+      const matches = savedGridStillPresent(image, message.grid);
+      send({
+        type: "watch-result",
+        requestId: message.requestId,
+        decision: { kind: matches ? "altars" : "none", atlas: false, elapsedMs: 0, reason: matches ? "saved grid" : "region failure" },
+        hash: "",
+        samples: [],
+        region: null,
+        grid: message.grid,
+        width: image.width,
+        height: image.height,
+        matches,
         elapsedMs: 0,
       });
     } catch (error) {

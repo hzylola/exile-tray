@@ -25,6 +25,8 @@ interface ScanMessage {
   hostVersion?: string;
   iconDir?: string;
   rumours?: RumourEntry[];
+  tooltip?: { x: number; y: number; width: number; height: number } | null;
+  grid?: { x: number; y: number; cell: number; columns: number; rows: number; score: number } | null;
   badges?: Array<{ anchor: { x: number; y: number }; priceText?: string; sizePx?: number; recommended?: boolean }>;
 }
 
@@ -78,7 +80,7 @@ process.on("message", async (message: ScanMessage) => {
       return;
     }
     if (message.type === "scan-logbook") {
-      const scan = await scanLogbookImage(bytes, ocr, message.rumours);
+      const scan = await scanLogbookImage(bytes, ocr, message.rumours, message.tooltip ?? null);
       send({ type: "scan-result", requestId: message.requestId, scan });
       return;
     }
@@ -88,6 +90,7 @@ process.on("message", async (message: ScanMessage) => {
         iconDir: message.iconDir ?? "",
         displayCurrency: sanitizeDisplayCurrency(message.displayCurrency ?? "ecd"),
         ocr: null,
+        grid: message.grid ?? null,
       });
       send({ type: "scan-result", requestId: message.requestId, scan });
       return;

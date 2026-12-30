@@ -13,6 +13,7 @@ public class ExileTrayHost {
   [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr hWnd, ref POINT lpPoint);
   [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
   [DllImport("user32.dll")] public static extern short GetAsyncKeyState(int vKey);
+  [DllImport("user32.dll")] public static extern bool GetCursorPos(out POINT lpPoint);
   [DllImport("user32.dll")] public static extern IntPtr GetDC(IntPtr hWnd);
   [DllImport("user32.dll")] public static extern int ReleaseDC(IntPtr hWnd, IntPtr hDC);
   [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr hWnd);
@@ -278,8 +279,14 @@ while ($true) {
   if ($command.cmd -eq "quit") { break }
   if ($command.cmd -eq "poll") {
     $escape = ([ExileTrayHost]::GetAsyncKeyState(0x1B) -band 0x8000) -ne 0
-    $left = ([ExileTrayHost]::GetAsyncKeyState(0x01) -band 0x8000) -ne 0
-    Write-Json @{ ok = $true; escape = $escape; left = $left }
+    $leftState = [ExileTrayHost]::GetAsyncKeyState(0x01)
+    $left = ($leftState -band 0x8000) -ne 0
+    # The low bit stays set after a click until this poll reads it, so a short
+    # press is not lost between 80 ms samples.
+    $leftPressed = ($leftState -band 0x0001) -ne 0
+    $cursor = New-Object ExileTrayHost+POINT
+    [void][ExileTrayHost]::GetCursorPos([ref]$cursor)
+    Write-Json @{ ok = $true; escape = $escape; left = $left; leftPressed = $leftPressed; x = $cursor.X; y = $cursor.Y }
     continue
   }
   if ($command.cmd -eq "capture") {

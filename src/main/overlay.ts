@@ -1,6 +1,7 @@
 import { BrowserWindow, ipcMain, screen } from "electron";
 import { join } from "node:path";
 import { OverlayPaintGate } from "../core/overlayPaint.js";
+import { badgeFraction } from "../core/overlayPlace.js";
 import { ScanResult } from "../core/recognition/scan.js";
 import { logEvent } from "./appLog.js";
 
@@ -32,6 +33,7 @@ type OverlayBadge = {
 export class PriceOverlay {
   private window: BrowserWindow | null = null;
   private hideTimer: NodeJS.Timeout | null = null;
+  private noticeTimer: NodeJS.Timeout | null = null;
   private hiddenHandler: (() => void) | null = null;
   private suppressHidden = false;
   private shown = false;
@@ -40,6 +42,10 @@ export class PriceOverlay {
   private gameWasFocused = false;
   private pendingTopmost = false;
   private placed: CaptureRect | null = null;
+  private gameWindow: CaptureRect | null = null;
+  private hintText: string | null = null;
+  private noticeText: string | null = null;
+  private badgeContent = false;
   lastDrawBlockMs = 0;
   private sessionSource: () => number | null = () => null;
   private readonly paint = new OverlayPaintGate();
@@ -47,6 +53,11 @@ export class PriceOverlay {
 
   setSessionSource(source: () => number | null): void {
     this.sessionSource = source;
+  }
+
+  /** Keep the overlay on the game window. Region badges are offset into it. */
+  setGameWindow(rect: CaptureRect | null): void {
+    this.gameWindow = rect;
   }
 
   /** Logical overlay content. The native window stays shown while empty. */
@@ -59,8 +70,15 @@ export class PriceOverlay {
       clearTimeout(this.hideTimer);
       this.hideTimer = null;
     }
+    if (this.noticeTimer) {
+      clearTimeout(this.noticeTimer);
+      this.noticeTimer = null;
+    }
     const wasVisible = this.shown;
     this.shown = false;
+    this.badgeContent = false;
+    this.hintText = null;
+    this.noticeText = null;
     this.paint.cancel();
     this.clearContent();
     this.log("hide");
@@ -85,8 +103,7 @@ export class PriceOverlay {
 
   showScanning(capture?: CaptureRect | null): void {
     const window = this.ensureWindow();
-    if (capture) this.placeOnCapture(window, capture);
-    else this.placeOnCursorDisplay(window);
+    this.placeOverlay(window, capture ?? null);
     this.present(window, {
       scanning: true,
       found: true,
@@ -106,14 +123,22 @@ export class PriceOverlay {
     badges: OverlayBadge[],
   ): void {
     const window = this.ensureWindow();
-    this.placeOnCapture(window, capture);
+    const placed = this.placeOverlay(window, capture);
+    const host = this.gameWindow ?? placed;
     this.present(window, {
       scanning: true,
-      imageWidth,
-      imageHeight,
+      imageWidth: host.width,
+      imageHeight: host.height,
       found: true,
       status: null,
-      badges: badges.map((badge) => ({ ...badge, detail: null })),
+      badges: badges.map((badge) => {
+        const anchor = badgeFraction(
+          { x: badge.x * imageWidth, y: badge.y * imageHeight },
+          capture,
+          host,
+        );
+        return { ...badge, x: anchor.x, y: anchor.y, detail: null };
+      }),
     }, "progress");
   }
 
@@ -158,14 +183,22 @@ export class PriceOverlay {
     timeoutSeconds: number,
   ): void {
     const window = this.ensureWindow();
-    this.placeOnCapture(window, capture);
+    const placed = this.placeOverlay(window, capture);
+    const host = this.gameWindow ?? placed;
     this.present(window, {
       scanning: false,
-      imageWidth,
-      imageHeight,
+      imageWidth: host.width,
+      imageHeight: host.height,
       found,
       status,
-      badges: badges.map((badge) => ({ ...badge, detail: null })),
+      badges: badges.map((badge) => {
+        const anchor = badgeFraction(
+          { x: badge.x * imageWidth, y: badge.y * imageHeight },
+          capture,
+          host,
+        );
+        return { ...badge, x: anchor.x, y: anchor.y, detail: null };
+      }),
     }, "badges");
     if (this.hideTimer) clearTimeout(this.hideTimer);
     this.hideTimer = null;
@@ -176,36 +209,54 @@ export class PriceOverlay {
   /** Small target name. Existing badges stay on screen. */
   showTarget(capture: CaptureRect | null, name: string): void {
     const window = this.ensureWindow();
-    if (capture) this.placeOnCapture(window, capture);
+    this.placeOverlay(window, capture);
+    this.hintText = name;
     this.shown = true;
     this.keepNativeShown(window);
+    this.reassertTopmost();
     const paintId = this.paint.nextFrame();
-    window.webContents.send("overlay:update", { hint: name, keepBadges: true, paintId });
+    window.webContents.send("overlay:update", { hint: name, notice: this.noticeText, keepBadges: true, paintId });
     this.log(`hint ${name}`);
   }
 
   clearTarget(): void {
     if (!this.window || this.window.isDestroyed() || !this.shown) return;
+    this.hintText = null;
     const paintId = this.paint.nextFrame();
-    this.window.webContents.send("overlay:update", { hint: null, keepBadges: true, paintId });
+    this.window.webContents.send("overlay:update", { hint: null, notice: this.noticeText, keepBadges: true, paintId });
+    this.settleShown();
   }
 
+  /** Status text only. Badges stay, and the overlay stays on the game window. */
   showStatus(message: string, timeoutSeconds: number): void {
-    const point = screen.getCursorScreenPoint();
-    const display = screen.getDisplayNearestPoint(point);
+    this.showNotice(message, timeoutSeconds);
+  }
+
+  showNotice(message: string, timeoutSeconds = 3): void {
     const window = this.ensureWindow();
-    this.placeOnCursorDisplay(window);
-    this.present(window, {
-      scanning: false,
-      imageWidth: display.bounds.width,
-      imageHeight: display.bounds.height,
-      found: false,
-      status: message,
-      badges: [],
-    }, "status");
+    this.placeOverlay(window, this.gameWindow);
+    this.noticeText = message;
+    this.shown = true;
+    this.keepNativeShown(window);
     this.reassertTopmost();
-    if (this.hideTimer) clearTimeout(this.hideTimer);
-    this.hideTimer = setTimeout(() => this.hide(), Math.max(3, timeoutSeconds) * 1000);
+    const paintId = this.paint.nextFrame();
+    window.webContents.send("overlay:update", { hint: this.hintText, notice: message, keepBadges: true, paintId });
+    this.log(`notice ${message}`);
+    if (this.noticeTimer) clearTimeout(this.noticeTimer);
+    this.noticeTimer = setTimeout(() => {
+      this.noticeTimer = null;
+      this.noticeText = null;
+      if (!this.window || this.window.isDestroyed()) return;
+      const clearId = this.paint.nextFrame();
+      this.window.webContents.send("overlay:update", { hint: this.hintText, notice: null, keepBadges: true, paintId: clearId });
+      this.settleShown();
+    }, Math.max(2, timeoutSeconds) * 1000);
+  }
+
+  /** A notice or hint alone must not leave the overlay marked shown after it clears. */
+  private settleShown(): void {
+    if (this.badgeContent || this.hintText || this.noticeText) return;
+    this.shown = false;
   }
 
   destroy(): void {
@@ -217,9 +268,11 @@ export class PriceOverlay {
   private present(window: BrowserWindow, payload: Record<string, unknown>, kind: string): void {
     const started = performance.now();
     this.shown = true;
+    this.badgeContent = payload.clear !== true && (payload.scanning === true || (Array.isArray(payload.badges) && payload.badges.length > 0) || payload.found === true);
     this.keepNativeShown(window);
+    this.reassertTopmost();
     const paintId = this.paint.nextFrame();
-    window.webContents.send("overlay:update", { ...payload, paintId });
+    window.webContents.send("overlay:update", { ...payload, hint: this.hintText, notice: this.noticeText, paintId });
     this.lastDrawBlockMs = performance.now() - started;
     this.log(`show ${kind}`);
   }
@@ -290,10 +343,10 @@ export class PriceOverlay {
     this.gameWasFocused = focused;
   }
 
-  /** Cheap z-order check before a draw. One extra topmost assert if the game covered the overlay. */
+  /** Reassert topmost only after the game comes back or the overlay fell behind. */
   ensureAboveGame(above: boolean): void {
     if (above && !this.pendingTopmost) return;
-    this.reassertTopmost();
+    if (!above || this.pendingTopmost) this.reassertTopmost();
     this.pendingTopmost = false;
   }
 
@@ -344,6 +397,15 @@ export class PriceOverlay {
     return this.window;
   }
 
+  private placeOverlay(window: BrowserWindow, capture: CaptureRect | null): CaptureRect {
+    const target = this.gameWindow ?? capture;
+    if (target) {
+      this.placeOnCapture(window, target);
+      return target;
+    }
+    return this.placeOnCursorDisplay(window);
+  }
+
   private placeOnCapture(window: BrowserWindow, capture: CaptureRect): void {
     // Capture coordinates are physical pixels. Electron window bounds are DIP.
     const dip = screen.screenToDipRect(null, {
@@ -365,15 +427,18 @@ export class PriceOverlay {
     window.setBounds(next);
   }
 
-  private placeOnCursorDisplay(window: BrowserWindow): void {
+  private placeOnCursorDisplay(window: BrowserWindow): CaptureRect {
     const point = screen.getCursorScreenPoint();
     const display = screen.getDisplayNearestPoint(point);
-    window.setBounds({
+    const next = {
       x: Math.round(display.bounds.x),
       y: Math.round(display.bounds.y),
       width: Math.round(display.bounds.width),
       height: Math.round(display.bounds.height),
-    });
+    };
+    this.placed = next;
+    window.setBounds(next);
+    return next;
   }
 
   private log(event: string): void {
