@@ -1,4 +1,7 @@
 import { readFileSync } from "node:fs";
+import os from "node:os";
+
+os.setPriority(0, os.constants.priority.PRIORITY_BELOW_NORMAL);
 import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { join } from "node:path";

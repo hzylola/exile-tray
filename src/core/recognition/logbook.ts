@@ -64,13 +64,13 @@ export function rumourBadgeSizePx(imageHeight: number): number {
   return 13;
 }
 
-export function findRumourRows(image: Raster, tooltip: Rect): RumourRowBox[] {
+export function findRumourRows(image: Raster, tooltip: Rect, extend = false): RumourRowBox[] {
   const rows: RumourRowBox[] = [];
   const x0 = tooltip.x + Math.round(tooltip.width * 0.12);
   const x1 = tooltip.x + Math.round(tooltip.width * 0.88);
   // Start below the Island Rumours header and continue through the last rumour line.
   const y0 = tooltip.y + Math.round(tooltip.height * 0.40);
-  const y1 = tooltip.y + Math.round(tooltip.height * 0.98);
+  const y1 = Math.min(image.height, tooltip.y + Math.round(tooltip.height * (extend ? 1.06 : 0.98)));
   let start = -1;
   for (let y = y0; y < y1; y++) {
     let dark = 0;
@@ -106,23 +106,49 @@ export async function scanLogbookImage(
     return emptyLogbook(image, started, detectMs, "Uncharted Waters tooltip not found");
   }
   const ocrStarted = Date.now();
+  // The first pass keeps the original tooltip crop so badge rows stay on the OCR lines.
   const cropRect = pad(image, tooltip, 4);
   const crop = cropRaster(image, cropRect);
   const prepared = prepareTooltipOcr(crop);
   const ocrLines = await readTooltipLines(ocr, prepared);
-  const ocrMs = Date.now() - ocrStarted;
+  let ocrMs = Date.now() - ocrStarted;
   const matchStarted = Date.now();
   const lines = ocrLines.map((line) => ({
     raw: line.text.replace(/\s+/g, " ").trim(),
     box: mapOcrBox(line.box, cropRect, prepared.width / Math.max(1, crop.width)),
   })).filter((line) => line.raw);
-  const headerText = lines.map((line) => line.raw).join(" ");
+  let headerText = lines.map((line) => line.raw).join(" ");
   const matched = lines
     .map((line) => ({ raw: line.raw, box: line.box, entry: matchRumour(line.raw, table) }))
     .filter((line) => line.entry && !isRumourHeader(line.raw));
-  await recoverMissedRumours(image, tooltip, matched, ocr, table);
+  // A tight tooltip can clip the last short row, including Sulphite. Re-read only then.
+  if (matched.length < 3) {
+    const extended = pad(image, {
+      ...tooltip,
+      height: Math.min(image.height - tooltip.y, tooltip.height + Math.round(tooltip.height * 0.08)),
+    }, 8);
+    const extraStarted = Date.now();
+    const extraCrop = cropRaster(image, extended);
+    const extraPrepared = prepareTooltipOcr(extraCrop);
+    const extraLines = await readTooltipLines(ocr, extraPrepared);
+    ocrMs += Date.now() - extraStarted;
+    for (const line of extraLines) {
+      const raw = line.text.replace(/\s+/g, " ").trim();
+      const entry = matchRumour(raw, table);
+      if (!raw || !entry || isRumourHeader(raw) || matched.some((row) => row.entry?.id === entry.id)) continue;
+      matched.push({
+        raw,
+        box: mapOcrBox(line.box, extended, extraPrepared.width / Math.max(1, extraCrop.width)),
+        entry,
+      });
+    }
+    if (!headerText) headerText = extraLines.map((line) => line.text.replace(/\s+/g, " ").trim()).filter(Boolean).join(" ");
+  }
+  if (matched.length < 3) await recoverMissedRumours(image, tooltip, matched, ocr, table);
+  if (matched.length < 3) await recoverExpectedSlots(image, tooltip, matched, ocr, table);
   if (matched.length < 3) await recoverLowerRumours(image, tooltip, matched, ocr, table);
   matched.sort((a, b) => a.box.y - b.box.y || a.box.x - b.box.x);
+  if (matched.length > 3) matched.length = 3;
   const looksLikeLogbook = /uncharted|island|rumour|rumor|logbook/i.test(headerText) || matched.length > 0;
   const matchMs = Date.now() - matchStarted;
   if (!looksLikeLogbook || matched.length === 0) {
@@ -188,7 +214,7 @@ async function recoverMissedRumours(
   ocr: OcrEngine,
   table: RumourEntry[],
 ): Promise<void> {
-  const ink = findRumourRows(image, tooltip);
+  const ink = findRumourRows(image, tooltip, true);
   if (ink.length <= matched.length && matched.length >= 3) return;
   for (const row of ink) {
     const center = row.y + row.height / 2;
@@ -216,6 +242,48 @@ async function recoverMissedRumours(
   }
 }
 
+/** Expected rumour rows follow the fixed spacing of the first readable line. */
+async function recoverExpectedSlots(
+  image: Raster,
+  tooltip: Rect,
+  matched: Array<{ raw: string; box: Rect; entry: RumourEntry | null }>,
+  ocr: OcrEngine,
+  table: RumourEntry[],
+): Promise<void> {
+  const ink = findRumourRows(image, tooltip, true);
+  const spacing = ink.length >= 2
+    ? Math.max(12, Math.round((ink[ink.length - 1].y - ink[0].y) / Math.max(1, ink.length - 1)))
+    : Math.max(16, Math.round(tooltip.height * 0.16));
+  const firstY = ink[0]?.y ?? matched[0]?.box.y ?? tooltip.y + Math.round(tooltip.height * 0.42);
+  const slots = Math.max(3, ink.length, matched.length);
+  for (let index = 0; index < slots; index++) {
+    const y = firstY + index * spacing;
+    if (y + 8 > tooltip.y + tooltip.height + Math.round(tooltip.height * 0.08)) break;
+    if (matched.some((line) => Math.abs(line.box.y - y) <= spacing * 0.45)) continue;
+    // Only re-read a slot that still has rumour ink. An empty slot is not a missing row.
+    if (ink.length > 0 && !ink.some((row) => Math.abs(row.y - y) <= spacing * 0.55)) continue;
+    const rect = {
+      x: tooltip.x + 10,
+      y: Math.max(0, y - 6),
+      width: Math.max(8, tooltip.width - 20),
+      height: Math.min(image.height - Math.max(0, y - 6), spacing + 8),
+    };
+    const crop = prepareTooltipOcr(cropRaster(image, rect));
+    let text = (await ocr.recognize(crop, "7")).replace(/\s+/g, " ").trim();
+    let entry = matchRumour(text, table);
+    if (!entry) {
+      text = (await ocr.recognize(crop, "8")).replace(/\s+/g, " ").trim();
+      entry = matchRumour(text, table);
+    }
+    if (!entry || matched.some((line) => line.entry?.id === entry.id)) continue;
+    matched.push({
+      raw: text,
+      box: { x: rect.x, y, width: rect.width, height: Math.max(8, ink[index]?.height ?? 16) },
+      entry,
+    });
+  }
+}
+
 /** A third rumour can sit on the last ink row even when the first OCR pass stopped early. */
 async function recoverLowerRumours(
   image: Raster,
@@ -224,7 +292,7 @@ async function recoverLowerRumours(
   ocr: OcrEngine,
   table: RumourEntry[],
 ): Promise<void> {
-  const ink = findRumourRows(image, tooltip);
+  const ink = findRumourRows(image, tooltip, true);
   const last = matched.reduce((bottom, line) => Math.max(bottom, line.box.y + line.box.height), tooltip.y);
   for (const row of ink) {
     if (row.y + row.height / 2 <= last + 8) continue;

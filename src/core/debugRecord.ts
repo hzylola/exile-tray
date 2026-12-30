@@ -1,4 +1,4 @@
-import { mkdir, writeFile, readdir, stat, rm } from "node:fs/promises";
+import { appendFile, mkdir, writeFile, readdir, stat, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { crc32 } from "node:zlib";
 
@@ -12,6 +12,18 @@ export interface DebugCheckLine {
   changeDistance: number | null;
   decision: string;
   stalls: string;
+  captureMethod?: string;
+  captureMs?: number;
+  scanMs?: number;
+  gapMs?: number;
+  cues?: string;
+  firstCheck?: string;
+  secondCheck?: string;
+  trigger?: string;
+  hideReason?: string;
+  focus?: string;
+  ocrRows?: string;
+  ocrRaw?: string;
 }
 
 /** Five-minute recorder. Disk writes stay off the caller once a line is queued. */
@@ -38,11 +50,30 @@ export class DebugRecorder {
 
   noteCheck(line: DebugCheckLine): void {
     if (!this.active) return;
-    const text = `${line.at} pixel=${line.pixel} route=${line.route} change=${line.changeDistance == null ? "-" : line.changeDistance.toFixed(3)} decision=${line.decision} stalls=${line.stalls || "none"}`;
+    const text = [
+      line.at,
+      `pixel=${line.pixel}`,
+      `route=${line.route}`,
+      `change=${line.changeDistance == null ? "-" : line.changeDistance.toFixed(3)}`,
+      `decision=${line.decision}`,
+      `capture=${line.captureMethod ?? "-"}`,
+      `captureMs=${line.captureMs ?? "-"}`,
+      `scanMs=${line.scanMs ?? "-"}`,
+      `gapMs=${line.gapMs ?? "-"}`,
+      `cues=${line.cues || "-"}`,
+      `first=${line.firstCheck || "-"}`,
+      `second=${line.secondCheck || "-"}`,
+      `trigger=${line.trigger || "-"}`,
+      `hide=${line.hideReason || "-"}`,
+      `focus=${line.focus || "-"}`,
+      `ocr=${line.ocrRows || "-"}`,
+      `raw=${line.ocrRaw || "-"}`,
+      `stalls=${line.stalls || "none"}`,
+    ].join(" ");
     this.lines.push(text);
     this.enqueue(async () => {
       if (!this.folder) return;
-      await writeFile(join(this.folder, "checks.log"), `${this.lines.join("\n")}\n`, "utf8");
+      await appendFile(join(this.folder, "checks.log"), `${text}\n`, "utf8");
     });
   }
 

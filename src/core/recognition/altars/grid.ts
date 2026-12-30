@@ -533,11 +533,16 @@ function verticalLine(edges: Float32Array, width: number, height: number, x: num
   if (xi < 1 || xi >= width - 2) return 0;
   const top = Math.max(0, Math.round(y0));
   const bottom = Math.min(height - 1, Math.round(y0 + 10 * cell));
+  const pitch = width - 1;
   let sum = 0;
   let count = 0;
   for (let y = top; y < bottom; y += stride) {
-    let peak = 0;
-    for (let dx = -1; dx <= 1; dx++) peak = Math.max(peak, edges[y * (width - 1) + (xi + dx)] ?? 0);
+    const row = y * pitch + xi;
+    const left = edges[row - 1];
+    const mid = edges[row];
+    const right = edges[row + 1];
+    let peak = left > mid ? left : mid;
+    if (right > peak) peak = right;
     sum += peak;
     count += 1;
   }
@@ -549,11 +554,15 @@ function horizontalLine(edges: Float32Array, width: number, height: number, y: n
   if (yi < 1 || yi >= height - 2) return 0;
   const left = Math.max(0, Math.round(x0));
   const right = Math.min(width - 1, Math.round(x0 + 12 * cell));
+  const row = yi * width;
   let sum = 0;
   let count = 0;
   for (let x = left; x < right; x += stride) {
-    let peak = 0;
-    for (let dy = -1; dy <= 1; dy++) peak = Math.max(peak, edges[(yi + dy) * width + x] ?? 0);
+    const up = edges[row - width + x];
+    const mid = edges[row + x];
+    const down = edges[row + width + x];
+    let peak = up > mid ? up : mid;
+    if (down > peak) peak = down;
     sum += peak;
     count += 1;
   }

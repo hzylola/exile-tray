@@ -12,6 +12,7 @@ export interface TriggeredScan {
   frame: Buffer;
   route: string;
   reason: string;
+  trigger?: string;
   changeDistance: number | null;
   rows: string[];
   recommendation: string | null;
@@ -58,6 +59,9 @@ export function formatTriggeredScan(scan: TriggeredScan, index: number, version:
     fallback ? "capture: buffer was empty, a fresh capture was used" : "capture: frame already used by the triggered scan",
     `route: ${scan.route}`,
     `reason: ${scan.reason}`,
+    `trigger: ${scan.trigger ?? scan.route}`,
+    `ocrMs: ${scan.timings.ocrMs ?? "none"}`,
+    `scanMs: ${scan.timings.scanMs ?? scan.timings.totalMs ?? "none"}`,
     `changeDistance: ${scan.changeDistance == null ? "none" : scan.changeDistance.toFixed(3)}`,
     `rows: ${scan.rows.join(" | ") || "none"}`,
     `recommendation: ${scan.recommendation ?? "none"}`,

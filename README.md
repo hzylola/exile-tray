@@ -8,8 +8,8 @@ This product isn't affiliated with or endorsed by Grinding Gear Games in any way
 
 Download the latest release from [GitHub Releases](https://github.com/hzylola/exile-tray/releases):
 
-- `ExileTray-0.5.3-win-x64.exe` — Setup installer. This build can update itself.
-- `ExileTray-0.5.3-portable.exe` — runs without installing Exile Tray. This build checks for updates and opens the release page. It does not replace itself.
+- `ExileTray-0.5.4-win-x64.exe` — Setup installer. This build can update itself.
+- `ExileTray-0.5.4-portable.exe` — runs without installing Exile Tray. This build checks for updates and opens the release page. It does not replace itself.
 
 Windows SmartScreen may warn because the files are not signed.
 

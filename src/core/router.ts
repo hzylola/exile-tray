@@ -2,6 +2,7 @@ import { cropRaster, decodeImage, Raster, Rect, resizeBilinear } from "./recogni
 import { detectRuneshapePanelDetailed, expectedPanelRect } from "./recognition/panel.js";
 import { findLogbookTooltip } from "./recognition/logbook.js";
 import { locateFavoursGrid } from "./recognition/altars/grid.js";
+import { favoursCues, worldMapCues } from "./windowCues.js";
 
 export type RouteKind = "expedition" | "altars" | "logbook" | "none";
 
@@ -21,6 +22,8 @@ export function classifyRaster(image: Raster): RouteDecision {
   // 640x180 probe leaves each monitor too short for the Runeshape detector.
   if (image.width / Math.max(1, image.height) >= 3) {
     const half = Math.floor(image.width / 2);
+    // Split first, then downscale each monitor. A 640-wide dual-monitor probe
+    // stays intact, and a full dual-monitor capture still classifies quickly.
     const left = classifyView(prepareHalf(cropRaster(image, { x: 0, y: 0, width: half, height: image.height })));
     const right = classifyView(prepareHalf(cropRaster(image, { x: half, y: 0, width: image.width - half, height: image.height })));
     // Atlas or an Uncharted Waters tooltip beats Ritual on the other monitor.
@@ -52,7 +55,24 @@ export function classifyRaster(image: Raster): RouteDecision {
 
 function downscale(image: Raster): Raster {
   if (image.width <= CLASSIFY_WIDTH) return image;
-  return resizeBilinear(image, CLASSIFY_WIDTH, Math.max(1, Math.round(image.height * CLASSIFY_WIDTH / image.width)));
+  // Nearest sampling keeps the classify pass inside the watch budget. The cue
+  // checks were scored on both the home dual-monitor shots and the work ultrawide shots.
+  const width = CLASSIFY_WIDTH;
+  const height = Math.max(1, Math.round(image.height * CLASSIFY_WIDTH / image.width));
+  const data = new Uint8Array(width * height * 4);
+  for (let y = 0; y < height; y++) {
+    const srcY = Math.min(image.height - 1, Math.floor((y + 0.5) * image.height / height));
+    for (let x = 0; x < width; x++) {
+      const srcX = Math.min(image.width - 1, Math.floor((x + 0.5) * image.width / width));
+      const src = (srcY * image.width + srcX) * 4;
+      const dst = (y * width + x) * 4;
+      data[dst] = image.data[src];
+      data[dst + 1] = image.data[src + 1];
+      data[dst + 2] = image.data[src + 2];
+      data[dst + 3] = 255;
+    }
+  }
+  return { width, height, data };
 }
 
 function prepareHalf(image: Raster): Raster {
@@ -60,27 +80,27 @@ function prepareHalf(image: Raster): Raster {
 }
 
 function classifyView(small: Raster): RouteDecision {
-  // Runeshape is a left-hand parchment book. Check it before Atlas or Logbook
-  // so a bright map or a false WORLD caption cannot steal the Expedition route.
-  if (runeshapePresent(small)) {
-    return { kind: "expedition", atlas: false, elapsedMs: 0, reason: "Runeshape panel" };
-  }
-  const atlas = atlasPresent(small);
-  const tooltip = atlas ? findLogbookTooltip(small) : null;
-  if (tooltip) {
-    return { kind: "logbook", atlas: true, elapsedMs: 0, reason: "Uncharted Waters tooltip" };
-  }
-  // A Favours window is not the Atlas. A false Atlas caption must not hide Ritual.
-  if (ritualSignature(small)) {
-    return { kind: "altars", atlas: false, elapsedMs: 0, reason: "Ritual Favours window" };
-  }
-  if (atlas) {
+  // The world map is confirmed before any other target. Uncharted Waters is
+  // searched only after that confirmation, and Runes and Altars stay skipped.
+  const map = worldMapCues(small);
+  if (map.open) {
+    const tooltip = findLogbookTooltip(small);
+    if (tooltip) {
+      return { kind: "logbook", atlas: true, elapsedMs: 0, reason: `Uncharted Waters tooltip (${map.cues.join(", ")})` };
+    }
     return {
       kind: "none",
       atlas: true,
       elapsedMs: 0,
-      reason: "Atlas is open without an Uncharted Waters tooltip",
+      reason: `Atlas is open without an Uncharted Waters tooltip (${map.cues.join(", ")})`,
     };
+  }
+  if (runeshapePresent(small)) {
+    return { kind: "expedition", atlas: false, elapsedMs: 0, reason: "Runeshape panel" };
+  }
+  const favours = favoursCues(small);
+  if (favours.open) {
+    return { kind: "altars", atlas: false, elapsedMs: 0, reason: `Ritual Favours window (${favours.cues.join(", ")})` };
   }
   return { kind: "none", atlas: false, elapsedMs: 0, reason: "No Expedition, Ritual, or Logbook window" };
 }
@@ -98,9 +118,9 @@ function eachView(image: Raster): Raster[] {
   ];
 }
 
-/** Atlas is open when WORLD is readable or the Atlas chrome is still visible. */
+/** Atlas is open when the WORLD banner and its close button agree, or the backup cue replaces a covered piece. */
 export function atlasPresent(image: Raster): boolean {
-  return eachView(image).some((view) => atlasWorldOnView(view) || atlasChromePresent(view));
+  return worldMapCues(image).open;
 }
 
 /**
@@ -313,6 +333,10 @@ function panelParchmentFraction(image: Raster, panel: Rect): number {
  * image and does not run the full icon matcher.
  */
 export function ritualSignature(image: Raster): boolean {
+  return favoursCues(image).open;
+}
+
+function ritualSignatureLegacy(image: Raster): boolean {
   const band = favoursTitleBand(image);
   if (!band) return false;
   const width = image.width;

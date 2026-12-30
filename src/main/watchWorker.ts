@@ -1,5 +1,9 @@
 import { readFileSync } from "node:fs";
-import { classifyRaster, RouteDecision } from "../core/router.js";
+import os from "node:os";
+
+os.setPriority(0, os.constants.priority.PRIORITY_BELOW_NORMAL);
+import { classifyRaster, RouteDecision, runeshapePresent } from "../core/router.js";
+import { favoursCues } from "../core/windowCues.js";
 import { decodeImage, Raster } from "../core/recognition/image.js";
 import { detectRuneshapePanelDetailed, expectedPanelRect } from "../core/recognition/panel.js";
 import { findLogbookTooltip } from "../core/recognition/logbook.js";
@@ -20,6 +24,53 @@ function send(message: unknown): void {
 }
 
 process.on("message", (message: WatchMessage) => {
+  if (message.type === "locate" && message.imagePath) {
+    try {
+      const image = decodeImage(readFileSync(message.imagePath));
+      const kind = message.kind ?? "none";
+      let region: Rect | null = null;
+      if (kind === "expedition" && runeshapePresent(image)) {
+        const panel = detectRuneshapePanelDetailed(image).detection?.panel ?? expectedPanelRect(image);
+        // The reward reader scales the book with window height, so the scan crop
+        // keeps the full window height and only the left panel strip.
+        const badgeRoom = Math.round(image.height * 0.18);
+        region = {
+          x: 0,
+          y: 0,
+          width: Math.min(image.width, panel.x + panel.width + badgeRoom),
+          height: image.height,
+        };
+      }
+      if (kind === "altars" && favoursCues(image).open) {
+        const grid = locateFavoursGrid(image);
+        if (grid) {
+          const x = Math.max(0, Math.round(grid.x) - 80);
+          const y = Math.max(0, Math.round(grid.y) - 140);
+          region = {
+            x,
+            y,
+            width: Math.min(image.width - x, Math.round(grid.columns * grid.cell) + 220),
+            height: Math.min(image.height - y, Math.round(grid.rows * grid.cell) + 280),
+          };
+        }
+      }
+      send({
+        type: "watch-result",
+        requestId: message.requestId,
+        decision: { kind: region ? kind : "none", atlas: false, elapsedMs: 0, reason: region ? "located" : "not located" },
+        hash: "",
+        samples: [],
+        region,
+        width: image.width,
+        height: image.height,
+        matches: Boolean(region),
+        elapsedMs: 0,
+      });
+    } catch (error) {
+      send({ type: "watch-error", requestId: message.requestId, message: error instanceof Error ? error.message : String(error) });
+    }
+    return;
+  }
   if (message.type === "region" && message.imagePath) {
     try {
       const image = decodeImage(readFileSync(message.imagePath));

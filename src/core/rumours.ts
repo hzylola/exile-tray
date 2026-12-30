@@ -73,7 +73,9 @@ export function matchRumour(text: string, table: RumourEntry[] = DEFAULT_RUMOURS
 
 function rumourScore(needle: string, name: string): number {
   if (!name) return 0;
-  if (needle === name || needle.includes(name) || name.includes(needle)) return 1;
+  if (needle === name || needle.includes(name)) return 1;
+  // A short OCR fragment must not match a longer rumour name.
+  if (name.includes(needle) && needle.length >= Math.max(6, Math.ceil(name.length * 0.6))) return 1;
   const distance = levenshtein(needle, name);
   const ratio = 1 - distance / Math.max(needle.length, name.length);
   const needleTokens = needle.split(" ");

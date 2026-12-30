@@ -4,7 +4,7 @@ This product isn't affiliated with or endorsed by Grinding Gear Games in any way
 
 Do these on the Windows 11 computer where you play. The earlier tests were done on another computer, so these steps still need a real check.
 
-1. Install Exile Tray 0.5.3 from the GitHub Release, using either the Setup exe or the portable exe. One Exile Tray icon should appear near the clock. Awakened PoE Trade and Exiled Exchange 2 will still show their own icons if those apps are running.
+1. Install Exile Tray 0.5.4 from the GitHub Release, using either the Setup exe or the portable exe. One Exile Tray icon should appear near the clock. Awakened PoE Trade and Exiled Exchange 2 will still show their own icons if those apps are running.
 2. Right-click the Exile Tray icon. Confirm the menu has Awakened PoE Trade (PoE 1), Exiled Exchange 2 (PoE 2), Z Trade, Update from poe.ninja, Check for updates, Options, and Quit.
 3. Open Options from that menu. Confirm the tabs General, Awakened PoE Trade, Exiled Exchange 2, Z Trade Expedition, Z Trade Altars (Beta), and Plugins. On Z Trade Expedition, the scan hotkey should be Ctrl+Shift+Q. Click it, press a new combination, and save. A function key such as F6 is allowed. A letter alone is rejected. Restart Exile Tray and confirm the new hotkey is still shown. Automatic mode should be on.
 4. In Options, open Currency used to display prices and choose a value, including Chaos + Divine. The list should stay open while the window refreshes. Save, restart Exile Tray, and confirm the choice is still selected. The default is Exalted + Chaos + Divine.
@@ -22,5 +22,7 @@ Do these on the Windows 11 computer where you play. The earlier tests were done 
 16. Z Trade Altars (Beta) can be enabled, disabled, or removed on its own. With the Ritual Favours window open, its hotkey or automatic mode should price those rewards. Disabling Altars should leave Expedition able to read Runeshape Combinations.
 17. Open the Uncharted Waters tooltip on the Atlas. Each island rumour should get a small badge with a short description and rank. An S-rank badge should use the gold frame and star. The badges are information only.
 18. Turn on the state-shot option, press Alt+W, and confirm Options can open the debugging folder. A screenshot and a text report should be there. Turn the option off again.
+19. With Path of Exile 2 focused, move the mouse and confirm it no longer hitches about twice a second. Open Runeshape, Favours, and the Atlas with an Uncharted Waters tooltip. Each should price or badge once, and an unchanged open panel should not rescan after a click. Alt-tab away and back: the badges should return above the game without Exile Tray taking focus.
+20. Start a debug recording, reproduce one scan, and confirm checks.log grows with the capture method, capture time, cues, and OCR rows. Recalibrate saved areas from Options, then open Favours again and confirm the badges still line up.
 
 If a checker does not start, use Options to point Exile Tray at the checker's `.exe` file.

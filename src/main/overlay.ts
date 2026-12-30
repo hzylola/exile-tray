@@ -36,6 +36,9 @@ export class PriceOverlay {
   private suppressHidden = false;
   private shown = false;
   private nativeReady = false;
+  private topmostAsserts = 0;
+  private gameWasFocused = false;
+  private pendingTopmost = false;
   private placed: CaptureRect | null = null;
   lastDrawBlockMs = 0;
   private sessionSource: () => number | null = () => null;
@@ -251,14 +254,53 @@ export class PriceOverlay {
   }
 
   private keepNativeShown(window: BrowserWindow): void {
-    if (window.isDestroyed() || this.nativeReady) return;
-    // Configure the overlay once. Later draws only send content over IPC.
-    window.setIgnoreMouseEvents(true, { forward: true });
+    if (window.isDestroyed()) return;
+    if (!this.nativeReady) {
+      // Configure the overlay once. Later draws only send content over IPC.
+      window.setIgnoreMouseEvents(true, { forward: true });
+      window.setAlwaysOnTop(true, "screen-saver");
+      window.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+      window.setFocusable(false);
+      if (!window.isVisible()) window.showInactive();
+      this.nativeReady = true;
+      this.topmostAsserts = 1;
+    }
+  }
+
+  /** Re-assert topmost without activating the overlay. Never calls focus(). */
+  reassertTopmost(): void {
+    const window = this.window;
+    if (!window || window.isDestroyed()) return;
     window.setAlwaysOnTop(true, "screen-saver");
-    window.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
-    window.setFocusable(false);
     if (!window.isVisible()) window.showInactive();
-    this.nativeReady = true;
+    this.topmostAsserts += 1;
+    this.log("topmost reasserted");
+  }
+
+  noteGameFocus(focused: boolean): void {
+    if (focused && !this.gameWasFocused) {
+      this.log("game focus regained");
+      this.reassertTopmost();
+      this.pendingTopmost = true;
+    } else if (!focused && this.gameWasFocused) {
+      this.log("game focus lost");
+    }
+    this.gameWasFocused = focused;
+  }
+
+  /** Cheap z-order check before a draw. One extra topmost assert if the game covered the overlay. */
+  ensureAboveGame(above: boolean): void {
+    if (above && !this.pendingTopmost) return;
+    this.reassertTopmost();
+    this.pendingTopmost = false;
+  }
+
+  nativeHandle(): string | null {
+    const window = this.window;
+    if (!window || window.isDestroyed()) return null;
+    const handle = window.getNativeWindowHandle();
+    if (handle.length >= 8) return handle.readBigUInt64LE(0).toString();
+    return handle.readUInt32LE(0).toString();
   }
 
   private ensureWindow(): BrowserWindow {
