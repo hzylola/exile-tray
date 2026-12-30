@@ -1,6 +1,23 @@
 const layer = document.getElementById("layer");
 
 window.exileOverlay.onUpdate((payload) => {
+  if (payload && payload.keepBadges) {
+    const old = layer.querySelector(".target-hint");
+    if (old) old.remove();
+    if (payload.hint) {
+      const hint = document.createElement("div");
+      hint.className = "pill target-hint";
+      hint.textContent = payload.hint;
+      layer.appendChild(hint);
+    }
+    const paintId = payload.paintId;
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        window.exileOverlay.painted(paintId);
+      });
+    });
+    return;
+  }
   layer.innerHTML = "";
   if (payload && !payload.clear) {
     if (payload.scanning) {

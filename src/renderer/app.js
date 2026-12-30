@@ -480,7 +480,11 @@ function optionsPaneHtml(draft) {
           <button type="button" id="debug-hotkey-reset">Reset to default</button>
           <button type="button" id="open-debug">Open debugging folder</button>
         </div>
-        <p class="muted">State shots are off by default. When Enabled is on, ${escapeHtml(draft.debugHotkey || "Alt+W")} saves a screenshot and a text report under the Exile Tray debugging folder. Nothing is sent to the game.</p>
+        <p class="muted">State shots are off by default. When Enabled is on, ${escapeHtml(draft.debugHotkey || "Alt+W")} saves the last triggered scans already held in memory. It does not take a new capture unless that buffer is empty. Nothing is written before the keypress, and nothing is sent to the game.</p>
+        <div class="row">
+          <button type="button" id="record-debug">Record 5 minutes</button>
+          <span class="muted">${state && state.debugRecording ? "Recording is active and will stop by itself." : "Deep debug is off."}</span>
+        </div>
       </div>`;
   }
   if (optionsPane === "apt") {
@@ -653,6 +657,7 @@ function bindOptionsPane(root) {
   root.querySelector("#open-plugins")?.addEventListener("click", () => api.openPluginsFolder());
   root.querySelector("#check-updates")?.addEventListener("click", () => api.checkForUpdates());
   root.querySelector("#open-debug")?.addEventListener("click", () => api.openDebuggingFolder());
+  root.querySelector("#record-debug")?.addEventListener("click", () => api.recordDebug());
   root.querySelector("#recalibrate")?.addEventListener("click", () => api.recalibrate());
   root.querySelector("#reset-recommend")?.addEventListener("click", () => {
     const defaults = defaultRecommendSettings();

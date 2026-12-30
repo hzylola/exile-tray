@@ -23,17 +23,19 @@ export interface FavoursGrid {
  * is bundled; the locator uses only the captured pixels.
  */
 export function locateFavoursGrid(image: Raster): FavoursGrid | null {
-  // A dual-monitor capture is wider than 3:1. Search each monitor before the
-  // combined frame, whose extra UI keeps the Favours borders from locking.
-  if (image.width / Math.max(1, image.height) >= 3) {
+  // An ultrawide or dual-monitor capture puts the inventory on the right.
+  // Search each half before the combined frame, whose extra UI keeps the
+  // Favours borders from locking or can pull the search onto the inventory.
+  if (image.width / Math.max(1, image.height) >= 2.15) {
     const half = Math.floor(image.width / 2);
     const left = locateFavoursGridInContent(cropRaster(image, { x: 0, y: 0, width: half, height: image.height }));
-    if (left && gridFits(left, image.width, image.height)) return left;
-    const right = locateFavoursGridInContent(cropRaster(image, { x: half, y: 0, width: image.width - half, height: image.height }));
-    if (right) {
-      const mapped = { ...right, x: right.x + half };
-      if (gridFits(mapped, image.width, image.height)) return mapped;
-    }
+    const leftOk = left && gridFits(left, image.width, image.height) ? left : null;
+    const rightFound = locateFavoursGridInContent(cropRaster(image, { x: half, y: 0, width: image.width - half, height: image.height }));
+    const right = rightFound ? { ...rightFound, x: rightFound.x + half } : null;
+    const rightOk = right && gridFits(right, image.width, image.height) ? right : null;
+    if (leftOk && rightOk) return leftOk.score >= rightOk.score * 0.8 ? leftOk : rightOk;
+    if (leftOk) return leftOk;
+    if (rightOk) return rightOk;
   }
   return locateFavoursGridInContent(image);
 }

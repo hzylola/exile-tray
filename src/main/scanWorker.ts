@@ -22,6 +22,7 @@ interface ScanMessage {
   hostVersion?: string;
   iconDir?: string;
   rumours?: RumourEntry[];
+  badges?: Array<{ anchor: { x: number; y: number }; priceText?: string; sizePx?: number; recommended?: boolean }>;
 }
 
 function send(message: unknown): void {
@@ -36,6 +37,30 @@ process.on("message", async (message: ScanMessage) => {
   if (message.type === "warmup") {
     await warmupOcr(ocr);
     send({ type: "warm" });
+    return;
+  }
+  if (message.type === "ocr-text" && message.imagePath) {
+    try {
+      if (message.appRoot) process.env.EXILE_APP_ROOT = message.appRoot;
+      const bytes = await readFile(message.imagePath);
+      const { decodeImage } = await import("../core/recognition/image.js");
+      const text = await ocr.recognize(decodeImage(bytes), "6");
+      send({ type: "ocr-text-result", requestId: message.requestId, text });
+    } catch (error) {
+      send({ type: "scan-error", requestId: message.requestId, message: error instanceof Error ? error.message : String(error) });
+    }
+    return;
+  }
+  if (message.type === "overlay-shot" && message.imagePath) {
+    try {
+      const { decodeImage, encodePng } = await import("../core/recognition/image.js");
+      const { compositeOverlayBadges } = await import("../core/overlayShot.js");
+      const image = decodeImage(await readFile(message.imagePath));
+      compositeOverlayBadges(image, (message as { badges?: Array<{ anchor: { x: number; y: number }; priceText?: string; sizePx?: number; recommended?: boolean }> }).badges ?? []);
+      send({ type: "overlay-shot-result", requestId: message.requestId, png: encodePng(image).toString("base64") });
+    } catch (error) {
+      send({ type: "scan-error", requestId: message.requestId, message: error instanceof Error ? error.message : String(error) });
+    }
     return;
   }
   if ((message.type !== "scan" && message.type !== "scan-ritual" && message.type !== "ritual-present" && message.type !== "scan-logbook") || !message.imagePath) return;

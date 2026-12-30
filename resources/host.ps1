@@ -20,6 +20,7 @@ public class ExileTrayHost {
   [DllImport("gdi32.dll")] public static extern bool StretchBlt(IntPtr hdcDest, int xDest, int yDest, int wDest, int hDest, IntPtr hdcSrc, int xSrc, int ySrc, int wSrc, int hSrc, int rop);
   [DllImport("gdi32.dll")] public static extern bool BitBlt(IntPtr hdcDest, int xDest, int yDest, int wDest, int hDest, IntPtr hdcSrc, int xSrc, int ySrc, int rop);
   [DllImport("gdi32.dll")] public static extern int SetStretchBltMode(IntPtr hdc, int mode);
+  [DllImport("gdi32.dll")] public static extern bool SetViewportOrgEx(IntPtr hdc, int x, int y, IntPtr previous);
   public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }
   public struct POINT { public int X; public int Y; }
 }
@@ -149,36 +150,33 @@ function Capture-Region([string]$titleWanted, [string]$outPath, [int]$x, [int]$y
   if ($x -lt 0 -or $y -lt 0 -or $width -lt 8 -or $height -lt 8 -or ($x + $width) -gt $clientWidth -or ($y + $height) -gt $clientHeight) {
     return @{ ok = $false; error = "The saved region is outside the game window." }
   }
-  $full = New-Object System.Drawing.Bitmap $clientWidth, $clientHeight
-  $fullGraphics = [System.Drawing.Graphics]::FromImage($full)
-  $hdc = $fullGraphics.GetHdc()
-  $printed = $false
-  try {
-    $printed = [ExileTrayHost]::PrintWindow($hwnd, $hdc, 3)
-  } finally {
-    $fullGraphics.ReleaseHdc($hdc)
-  }
+  # Grab only the saved region. A full-window PrintWindow plus crop stalls the
+  # game capture path and was measured at a few hundred milliseconds.
   $bitmap = New-Object System.Drawing.Bitmap $width, $height
   $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
   try {
-    if ($printed -and -not (Test-BlankBitmap $full)) {
-      $graphics.DrawImage($full, (New-Object System.Drawing.Rectangle 0, 0, $width, $height), (New-Object System.Drawing.Rectangle $x, $y, $width, $height), [System.Drawing.GraphicsUnit]::Pixel)
-    } else {
-      $hdcDest = $graphics.GetHdc()
-      $hdcSrc = [ExileTrayHost]::GetDC([IntPtr]::Zero)
+    $hdcDest = $graphics.GetHdc()
+    $hdcSrc = [ExileTrayHost]::GetDC($hwnd)
+    try {
+      [void][ExileTrayHost]::BitBlt($hdcDest, 0, 0, $width, $height, $hdcSrc, $x, $y, 0x00CC0020)
+    } finally {
+      $graphics.ReleaseHdc($hdcDest)
+      [void][ExileTrayHost]::ReleaseDC($hwnd, $hdcSrc)
+    }
+    if (Test-BlankBitmap $bitmap) {
+      $hdc = $graphics.GetHdc()
       try {
-        [void][ExileTrayHost]::BitBlt($hdcDest, 0, 0, $width, $height, $hdcSrc, ($origin.X + $x), ($origin.Y + $y), 0x00CC0020)
+        [void][ExileTrayHost]::SetViewportOrgEx($hdc, -$x, -$y, [IntPtr]::Zero)
+        [void][ExileTrayHost]::PrintWindow($hwnd, $hdc, 3)
+        [void][ExileTrayHost]::SetViewportOrgEx($hdc, 0, 0, [IntPtr]::Zero)
       } finally {
-        $graphics.ReleaseHdc($hdcDest)
-        [void][ExileTrayHost]::ReleaseDC([IntPtr]::Zero, $hdcSrc)
+        $graphics.ReleaseHdc($hdc)
       }
     }
     $bitmap.Save($outPath, [System.Drawing.Imaging.ImageFormat]::Png)
   } finally {
     $graphics.Dispose()
     $bitmap.Dispose()
-    $fullGraphics.Dispose()
-    $full.Dispose()
   }
   return @{
     ok = $true

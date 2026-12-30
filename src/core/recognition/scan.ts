@@ -138,11 +138,24 @@ export async function scanRuneshapeImage(bytes: Buffer, options: ScanOptions): P
     });
   }
 
-  // Geometry already located the panel from contrast. Header OCR is only needed
-  // when the expected layout was used as a fallback.
-  const headerVerified = detection.method === "geometry"
-    ? detection.headerScore >= 0.28
-    : headerLooksLikeRuneshape(headerText) || detection.headerScore >= 0.28;
+  // Geometry locates the panel from contrast. The header still has to agree,
+  // otherwise a bright map rectangle can be read as Runeshape.
+  if (detection.method === "geometry" && detection.headerScore < 0.28 && !headerText) {
+    const headerStarted = Date.now();
+    headerText = await readHeader(ocr, image, detection.header);
+    headerMs += Date.now() - headerStarted;
+  }
+  const headerVerified = headerLooksLikeRuneshape(headerText) || detection.headerScore >= 0.28;
+  if (detection.method === "geometry" && !headerVerified) {
+    return emptyResult(image, started, "Runeshape panel not found", "geometry-header", {
+      decodeMs,
+      detectMs,
+      headerMs,
+      rowOcrMs: 0,
+      matchMs: 0,
+      totalMs: Date.now() - started,
+    });
+  }
 
   const rates = ratesForLines(options.prices);
   const currency = options.displayCurrency ?? "ecd";

@@ -70,7 +70,7 @@ export function findRumourRows(image: Raster, tooltip: Rect): RumourRowBox[] {
   const x1 = tooltip.x + Math.round(tooltip.width * 0.88);
   // Start below the Island Rumours header and continue through the last rumour line.
   const y0 = tooltip.y + Math.round(tooltip.height * 0.40);
-  const y1 = tooltip.y + Math.round(tooltip.height * 0.94);
+  const y1 = tooltip.y + Math.round(tooltip.height * 0.98);
   let start = -1;
   for (let y = y0; y < y1; y++) {
     let dark = 0;
@@ -121,6 +121,7 @@ export async function scanLogbookImage(
     .map((line) => ({ raw: line.raw, box: line.box, entry: matchRumour(line.raw, table) }))
     .filter((line) => line.entry && !isRumourHeader(line.raw));
   await recoverMissedRumours(image, tooltip, matched, ocr, table);
+  if (matched.length < 3) await recoverLowerRumours(image, tooltip, matched, ocr, table);
   matched.sort((a, b) => a.box.y - b.box.y || a.box.x - b.box.x);
   const looksLikeLogbook = /uncharted|island|rumour|rumor|logbook/i.test(headerText) || matched.length > 0;
   const matchMs = Date.now() - matchStarted;
@@ -188,7 +189,7 @@ async function recoverMissedRumours(
   table: RumourEntry[],
 ): Promise<void> {
   const ink = findRumourRows(image, tooltip);
-  if (ink.length <= matched.length) return;
+  if (ink.length <= matched.length && matched.length >= 3) return;
   for (const row of ink) {
     const center = row.y + row.height / 2;
     if (matched.some((line) => Math.abs(line.box.y + line.box.height / 2 - center) <= 16)) continue;
@@ -204,6 +205,40 @@ async function recoverMissedRumours(
     if (!entry) {
       // The script rumour line is often read as a single word by the line mode.
       text = (await ocr.recognize(crop, "8")).replace(/\s+/g, " ").trim();
+      entry = matchRumour(text, table);
+    }
+    if (!entry || matched.some((line) => line.entry?.id === entry.id)) continue;
+    matched.push({
+      raw: text,
+      box: { x: rect.x, y: row.y, width: rect.width, height: row.height },
+      entry,
+    });
+  }
+}
+
+/** A third rumour can sit on the last ink row even when the first OCR pass stopped early. */
+async function recoverLowerRumours(
+  image: Raster,
+  tooltip: Rect,
+  matched: Array<{ raw: string; box: Rect; entry: RumourEntry | null }>,
+  ocr: OcrEngine,
+  table: RumourEntry[],
+): Promise<void> {
+  const ink = findRumourRows(image, tooltip);
+  const last = matched.reduce((bottom, line) => Math.max(bottom, line.box.y + line.box.height), tooltip.y);
+  for (const row of ink) {
+    if (row.y + row.height / 2 <= last + 8) continue;
+    const rect = {
+      x: tooltip.x + 12,
+      y: Math.max(0, row.y - 8),
+      width: Math.max(8, tooltip.width - 24),
+      height: row.height + 16,
+    };
+    const crop = cropRaster(image, rect);
+    let text = (await ocr.recognize(crop, "7")).replace(/\s+/g, " ").trim();
+    let entry = matchRumour(text, table);
+    if (!entry) {
+      text = (await ocr.recognize(crop, "6")).replace(/\s+/g, " ").trim();
       entry = matchRumour(text, table);
     }
     if (!entry || matched.some((line) => line.entry?.id === entry.id)) continue;

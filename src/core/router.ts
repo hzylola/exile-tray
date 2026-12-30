@@ -114,7 +114,8 @@ export function runeshapePresent(image: Raster): boolean {
   // reward-row contrast on the expected left book instead.
   if (image.height < 240 || image.width < 320) return shortRuneshapePresent(image);
   const detected = detectRuneshapePanelDetailed(image);
-  if (detected.detection?.method === "geometry") return true;
+  // Geometry alone is not enough. The header band still has to look like the book.
+  if (detected.detection?.method === "geometry" && detected.detection.headerScore >= 0.28 && detected.detection.rows.length >= 2) return true;
   const panel = detected.detection?.panel ?? expectedPanelRect(image);
   if (panelParchmentFraction(image, panel) < 0.35) return false;
   if (!detected.detection) return false;
@@ -333,6 +334,8 @@ export function ritualSignature(image: Raster): boolean {
   if (!(samples > 30 && dark / samples > 0.35)) return false;
   // A dark browser or chat can share the gold title colours. Favours cells
   // repeat as a row of bordered squares under that title.
+  // A Windows probe is smoothed by DrawImage, so the edge cut is lower on a
+  // short frame. The title and the dark cell band still have to be present.
   return favoursCellsPresent(image, band);
 }
 
@@ -344,13 +347,14 @@ function favoursCellsPresent(image: Raster, band: { x: number; y: number; width:
   if (y1 - y0 < 8 || x1 - x0 < 16) return false;
   const colEdge = new Array<number>(image.width).fill(0);
   const rows = Math.max(1, Math.floor((y1 - y0) / 2));
+  const edgeCut = image.height < 400 ? 12 : 28;
   for (let y = y0; y < y1; y += 2) {
     for (let x = x0; x < x1; x++) {
       const i = (y * image.width + x) * 4;
       const j = (y * image.width + x - 1) * 4;
       const lum = (image.data[i] + image.data[i + 1] + image.data[i + 2]) / 3;
       const prev = (image.data[j] + image.data[j + 1] + image.data[j + 2]) / 3;
-      if (Math.abs(lum - prev) > 28) colEdge[x] += 1;
+      if (Math.abs(lum - prev) > edgeCut) colEdge[x] += 1;
     }
   }
   let strong = 0;

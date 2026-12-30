@@ -170,6 +170,23 @@ export class PriceOverlay {
     if (timeoutSeconds > 0) this.hideTimer = setTimeout(() => this.hide(), Math.max(3, timeoutSeconds) * 1000);
   }
 
+  /** Small target name. Existing badges stay on screen. */
+  showTarget(capture: CaptureRect | null, name: string): void {
+    const window = this.ensureWindow();
+    if (capture) this.placeOnCapture(window, capture);
+    this.shown = true;
+    this.keepNativeShown(window);
+    const paintId = this.paint.nextFrame();
+    window.webContents.send("overlay:update", { hint: name, keepBadges: true, paintId });
+    this.log(`hint ${name}`);
+  }
+
+  clearTarget(): void {
+    if (!this.window || this.window.isDestroyed() || !this.shown) return;
+    const paintId = this.paint.nextFrame();
+    this.window.webContents.send("overlay:update", { hint: null, keepBadges: true, paintId });
+  }
+
   showStatus(message: string, timeoutSeconds: number): void {
     const point = screen.getCursorScreenPoint();
     const display = screen.getDisplayNearestPoint(point);
