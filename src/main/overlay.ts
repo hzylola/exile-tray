@@ -203,6 +203,7 @@ export class PriceOverlay {
       status: message,
       badges: [],
     }, "status");
+    this.reassertTopmost();
     if (this.hideTimer) clearTimeout(this.hideTimer);
     this.hideTimer = setTimeout(() => this.hide(), Math.max(3, timeoutSeconds) * 1000);
   }
@@ -272,6 +273,7 @@ export class PriceOverlay {
     const window = this.window;
     if (!window || window.isDestroyed()) return;
     window.setAlwaysOnTop(true, "screen-saver");
+    window.moveTop();
     if (!window.isVisible()) window.showInactive();
     this.topmostAsserts += 1;
     this.log("topmost reasserted");

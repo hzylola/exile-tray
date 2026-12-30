@@ -19,6 +19,10 @@
 #include <stdio.h>
 #include <stdint.h>
 #include <string.h>
+#include <fcntl.h>
+#include <io.h>
+#include <stdarg.h>
+#include <stdlib.h>
 #include <string>
 #include <vector>
 #include <mutex>
@@ -107,8 +111,13 @@ static std::string g_error;
 static HWND g_hwnd = nullptr;
 static int g_width = 0;
 static int g_height = 0;
+static int g_contentW = 0;
+static int g_contentH = 0;
+static int g_cropX = 0;
+static int g_cropY = 0;
 static int g_screenX = 0;
 static int g_screenY = 0;
+static FILE* g_log = nullptr;
 static UINT g_dpi = 96;
 static std::vector<uint8_t> g_frame;      // BGRA, full client
 static std::vector<uint8_t> g_previous;   // BGRA, used to mask badges on the duplication path
@@ -131,6 +140,27 @@ static int g_dupTop = 0;
 
 static double qpcMs(LONGLONG start, LONGLONG end) {
     return (double)(end - start) * 1000.0 / (double)g_qpcFreq.QuadPart;
+}
+
+static void diag(const char* step, HRESULT hr) {
+    char line[512];
+    if (hr == 1) snprintf(line, sizeof(line), "%s", step);
+    else snprintf(line, sizeof(line), "%s hr=0x%08lX", step, (unsigned long)hr);
+    fprintf(stderr, "%s\n", line);
+    fflush(stderr);
+    if (!g_log) return;
+    SYSTEMTIME now;
+    GetSystemTime(&now);
+    fprintf(g_log, "%04u-%02u-%02uT%02u:%02u:%02u.%03uZ %s\n",
+        now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond, now.wMilliseconds, line);
+    fflush(g_log);
+}
+
+static void openLog() {
+    const char* path = getenv("EXILE_CAPTURE_LOG");
+    if (!path || !path[0]) return;
+    g_log = fopen(path, "ab");
+    if (g_log) diag("helper start", 1);
 }
 
 static void noteFrameTime() {
@@ -178,9 +208,11 @@ static bool ensureDevice() {
     D3D_FEATURE_LEVEL level;
     HRESULT hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, flags, nullptr, 0, D3D11_SDK_VERSION, &g_device, &level, &g_context);
     if (FAILED(hr)) {
+        diag("D3D11 hardware device failed", hr);
         hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, flags, nullptr, 0, D3D11_SDK_VERSION, &g_device, &level, &g_context);
     }
     if (FAILED(hr)) {
+        diag("D3D11 device failed", hr);
         g_error = "D3D11 device failed";
         return false;
     }
@@ -198,6 +230,8 @@ static bool ensureDevice() {
     }
     return true;
 }
+
+static void fitClientCrop();
 
 static bool clientGeometry(HWND hwnd, int* x, int* y, int* w, int* h, UINT* dpi) {
     if (!IsWindow(hwnd) || IsIconic(hwnd)) return false;
@@ -302,29 +336,66 @@ static bool pullWgcFrame() {
         if (latest) latest->Release();
         latest = frame;
     }
-    if (!latest) return !g_frame.empty();
+    if (!latest) return g_gpuFrame != nullptr;
     IInspectable* surface = nullptr;
     HRESULT hr = latest->get_Surface(&surface);
     SizeInt32 content {};
     latest->get_ContentSize(&content);
     latest->Release();
-    if (FAILED(hr) || !surface) return false;
+    if (FAILED(hr) || !surface) {
+        diag("WGC surface missing", hr);
+        return g_gpuFrame != nullptr;
+    }
     IDirect3DDxgiInterfaceAccess* access = nullptr;
     hr = surface->QueryInterface(IID_IDirect3DDxgiInterfaceAccess, (void**)&access);
     surface->Release();
-    if (FAILED(hr) || !access) return false;
+    if (FAILED(hr) || !access) {
+        diag("IDirect3DDxgiInterfaceAccess missing", hr);
+        return g_gpuFrame != nullptr;
+    }
     ID3D11Texture2D* texture = nullptr;
     hr = access->GetInterface(__uuidof(ID3D11Texture2D), (void**)&texture);
     access->Release();
-    if (FAILED(hr) || !texture) return false;
+    if (FAILED(hr) || !texture) {
+        diag("WGC texture missing", hr);
+        return g_gpuFrame != nullptr;
+    }
     if (g_gpuFrame) g_gpuFrame->Release();
     g_gpuFrame = texture;
     if (content.Width > 0 && content.Height > 0) {
-        g_width = content.Width;
-        g_height = content.Height;
+        g_contentW = content.Width;
+        g_contentH = content.Height;
     }
+    fitClientCrop();
     noteFrameTime();
     return true;
+}
+
+/** WGC often includes the window border. Scans use the client area, matching PrintWindow. */
+static void fitClientCrop() {
+    int x, y, w, h;
+    UINT dpi;
+    if (!g_hwnd || !clientGeometry(g_hwnd, &x, &y, &w, &h, &dpi)) return;
+    g_screenX = x;
+    g_screenY = y;
+    g_dpi = dpi;
+    int contentW = g_contentW > 0 ? g_contentW : w;
+    int contentH = g_contentH > 0 ? g_contentH : h;
+    g_cropX = 0;
+    g_cropY = 0;
+    if (contentW > w + 2 || contentH > h + 2) {
+        RECT window {};
+        if (GetWindowRect(g_hwnd, &window)) {
+            int ox = x - window.left;
+            int oy = y - window.top;
+            if (ox >= 0 && oy >= 0 && ox + w <= contentW && oy + h <= contentH) {
+                g_cropX = ox;
+                g_cropY = oy;
+            }
+        }
+    }
+    g_width = w;
+    g_height = h;
 }
 
 static bool startWgc(HWND hwnd) {
@@ -339,6 +410,7 @@ static bool startWgc(HWND hwnd) {
     WindowsDeleteString(itemClass);
     if (FAILED(hr) || !interop) {
         WindowsDeleteString(poolClass);
+        diag("Graphics Capture factory failed", hr);
         g_error = "Graphics Capture is not available";
         return false;
     }
@@ -346,6 +418,7 @@ static bool startWgc(HWND hwnd) {
     interop->Release();
     if (FAILED(hr) || !g_item) {
         WindowsDeleteString(poolClass);
+        diag("CreateForWindow failed", hr);
         g_error = "CreateForWindow failed";
         return false;
     }
@@ -360,17 +433,20 @@ static bool startWgc(HWND hwnd) {
     hr = RoGetActivationFactory(poolClass, IID_IDirect3D11CaptureFramePoolStatics2, (void**)&statics);
     WindowsDeleteString(poolClass);
     if (FAILED(hr) || !statics) {
+        diag("frame pool factory failed", hr);
         g_error = "Free-threaded frame pool is not available";
         return false;
     }
     hr = statics->CreateFreeThreaded(g_winrtDevice, 87, 2, size, &g_pool);
     statics->Release();
     if (FAILED(hr) || !g_pool) {
+        diag("CreateFreeThreaded failed", hr);
         g_error = "CreateFreeThreaded failed";
         return false;
     }
     hr = g_pool->CreateCaptureSession(g_item, &g_session);
     if (FAILED(hr) || !g_session) {
+        diag("CreateCaptureSession failed", hr);
         g_error = "Capture session failed";
         return false;
     }
@@ -391,22 +467,29 @@ static bool startWgc(HWND hwnd) {
     IGraphicsCaptureSessionStart* starter = nullptr;
     hr = g_session->QueryInterface(IID_GraphicsCaptureSession, (void**)&starter);
     if (FAILED(hr) || !starter) {
+        diag("StartCapture interface missing", hr);
         g_error = "StartCapture interface missing";
         return false;
     }
     hr = starter->StartCapture();
     starter->Release();
     if (FAILED(hr)) {
+        diag("StartCapture failed", hr);
         g_error = "StartCapture failed";
         return false;
     }
-    g_width = size.Width;
-    g_height = size.Height;
+    g_contentW = size.Width;
+    g_contentH = size.Height;
+    fitClientCrop();
     // Wait briefly for the first frame. Later reads reuse the GPU texture.
     for (int i = 0; i < 40; i++) {
-        if (pullWgcFrame() && g_gpuFrame) return true;
+        if (pullWgcFrame() && g_gpuFrame) {
+            diag("WGC first frame", 1);
+            return true;
+        }
         Sleep(5);
     }
+    diag("Graphics Capture produced no frame", 1);
     g_error = "Graphics Capture produced no frame";
     return false;
 }
@@ -504,11 +587,10 @@ static bool refreshFrame() {
     QueryPerformanceCounter(&start);
     bool ok = false;
     if (g_method == "wgc") {
-        ok = pullWgcFrame();
-        if (ok && g_gpuFrame) {
-            // Full frame stays on the GPU. Callers that need pixels copy only the requested rect.
-            ok = true;
-        }
+        pullWgcFrame();
+        // A quiet desktop does not deliver a new frame. The last GPU texture is still valid.
+        ok = g_gpuFrame != nullptr;
+        if (ok) fitClientCrop();
     } else if (g_method == "duplication") {
         ok = pullDuplicationFrame();
     }
@@ -527,7 +609,7 @@ static bool readRect(int x, int y, int w, int h, std::vector<uint8_t>& rgba) {
     std::vector<uint8_t> bgra;
     if (g_method == "wgc") {
         if (!g_gpuFrame) return false;
-        if (!copyTextureRect(g_gpuFrame, x, y, w, h, bgra)) return false;
+        if (!copyTextureRect(g_gpuFrame, x + g_cropX, y + g_cropY, w, h, bgra)) return false;
     } else {
         if (g_frame.size() < (size_t)g_width * (size_t)g_height * 4) return false;
         bgra.resize((size_t)w * (size_t)h * 4);
@@ -593,15 +675,18 @@ static bool attachTitle(const std::string& title) {
     g_screenX = x;
     g_screenY = y;
     g_dpi = dpi;
+    diag("attach window found", 1);
     if (startWgc(hwnd)) {
         g_method = "wgc";
-        g_width = w > 0 ? g_width : w;
-        g_height = h > 0 ? g_height : h;
+        fitClientCrop();
+        diag("attach wgc", 1);
         return true;
     }
     std::string wgcError = g_error;
+    diag("WGC attach failed, trying duplication", 1);
     if (startDuplication(hwnd) && pullDuplicationFrame()) {
         g_method = "duplication";
+        diag("attach duplication", 1);
         return true;
     }
     g_error = wgcError + "; " + g_error;
@@ -635,8 +720,12 @@ int main() {
     if (FAILED(ro) && ro != RPC_E_CHANGED_MODE) {
         fprintf(stderr, "RoInitialize failed\n");
     }
+    _setmode(_fileno(stdin), _O_BINARY);
+    _setmode(_fileno(stdout), _O_BINARY);
     setvbuf(stdout, nullptr, _IONBF, 0);
-    writeReply("OK 0 {\"ready\":true}", nullptr, 0);
+    openLog();
+    if (FAILED(ro) && ro != RPC_E_CHANGED_MODE) diag("RoInitialize failed", ro);
+    else diag("RoInitialize", ro);
 
     char line[8192];
     while (fgets(line, sizeof(line), stdin)) {
@@ -647,6 +736,11 @@ int main() {
         if (cmd == "QUIT") break;
         if (cmd == "PING") {
             writeReply("OK 0 {\"pong\":true}", nullptr, 0);
+            continue;
+        }
+        if (cmd == "BINTEST") {
+            static const uint8_t payload[] = {0x0A, 0x0D, 0x1A, 0x00, 0xFF, 0x0A, 0x0D, 0x1A};
+            writeReply("OK 8 {\"bintest\":true}", payload, sizeof(payload));
             continue;
         }
         if (cmd == "ATTACH" && parts.size() >= 2) {
@@ -677,7 +771,7 @@ int main() {
         }
         if (cmd == "TOPMOST" && parts.size() >= 2) {
             HWND overlay = (HWND)(uintptr_t)strtoull(parts[1].c_str(), nullptr, 10);
-            BOOL ok = SetWindowPos(overlay, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            BOOL ok = SetWindowPos(overlay, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
             writeReply(ok ? "OK 0 {\"topmost\":true}" : "OK 0 {\"topmost\":false}", nullptr, 0);
             continue;
         }
@@ -779,6 +873,8 @@ int main() {
     releaseWgc();
     releaseDup();
     releaseDevice();
+    diag("helper exit", 1);
+    if (g_log) fclose(g_log);
     RoUninitialize();
     return 0;
 }

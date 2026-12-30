@@ -51,6 +51,14 @@ export class StateShotBuffer {
   }
 }
 
+export function formatStateShotError(version: string, message: string): string {
+  return [
+    `Exile Tray ${version}`,
+    "State shot failed.",
+    `error: ${message}`,
+  ].join("\n") + "\n";
+}
+
 export function formatTriggeredScan(scan: TriggeredScan, index: number, version: string, fallback: boolean): string {
   return [
     `Exile Tray ${version}`,

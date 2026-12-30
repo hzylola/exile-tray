@@ -341,6 +341,7 @@ function readOptionsForm() {
     altarsHotkey: base.altarsHotkey || "Ctrl+Shift+R",
     debugHotkey: base.debugHotkey || "Alt+W",
     debugShot: checked("debug-shot", base.debugShot),
+    experimentalCapture: checked("experimental-capture", base.experimentalCapture),
     expeditionAutomatic: checked("runeshape-auto", base.runeshapeAutomatic) || checked("logbook-auto", base.logbookAutomatic),
     runeshapeAutomatic: checked("runeshape-auto", base.runeshapeAutomatic),
     logbookAutomatic: checked("logbook-auto", base.logbookAutomatic),
@@ -407,6 +408,11 @@ function renderOptions(force = false) {
   const settings = state?.settings;
   if (!settings) return;
   optionsView = nextOptionsView(optionsView, draftFromSettings(settings));
+  if (settings.experimentalCapture !== true) {
+    const experimental = document.getElementById("experimental-capture");
+    if (experimental) experimental.checked = false;
+    if (optionsView.draft) optionsView.draft = { ...optionsView.draft, experimentalCapture: false };
+  }
   if (!force && root.querySelector("#hotkey-card")) {
     if (!optionsView.dirty && !hotkeyRecording) {
       const draft = optionsView.draft || draftFromSettings(settings);
@@ -470,6 +476,8 @@ function optionsPaneHtml(draft) {
         <label for="contact">Contact name or email for poe.ninja</label>
         <input id="contact" type="text" value="${escapeAttr(draft.contact)}" />
         <label><input id="start-windows" type="checkbox" ${draft.startWithWindows ? "checked" : ""} /> Start with Windows</label>
+        <label class="switch"><input id="experimental-capture" type="checkbox" ${draft.experimentalCapture ? "checked" : ""} /> Experimental version</label>
+        <p class="muted">Experimental version is off by default. Leave it off to use the safe PrintWindow capture. Turn it on only to try the capture helper. If the helper fails, Exile Tray switches back to the safe version.</p>
         <label for="overlay-timeout">Seconds to keep reward prices on screen</label>
         <input id="overlay-timeout" type="text" value="${escapeAttr(draft.overlayTimeoutSeconds)}" />
         <strong>State shot / debugging</strong>
@@ -750,6 +758,8 @@ function syncOptionsForm(draft) {
   setFieldValue("gamble-floor", draft.gambleFloorChaos);
   const start = document.getElementById("start-windows");
   if (start && document.activeElement !== start) start.checked = Boolean(draft.startWithWindows);
+  const experimental = document.getElementById("experimental-capture");
+  if (experimental && document.activeElement !== experimental) experimental.checked = draft.experimentalCapture === true;
   const recorder = document.getElementById("hotkey-recorder");
   if (recorder && !hotkeyRecording) recorder.textContent = draft.hotkey;
 }
@@ -909,6 +919,7 @@ async function saveOptions() {
     altarsHotkey: draft.altarsHotkey,
     debugHotkey: draft.debugHotkey,
     debugShot: draft.debugShot,
+    experimentalCapture: draft.experimentalCapture,
     expeditionAutomatic: draft.runeshapeAutomatic || draft.logbookAutomatic,
     runeshapeAutomatic: draft.runeshapeAutomatic,
     logbookAutomatic: draft.logbookAutomatic,

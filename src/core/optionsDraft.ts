@@ -9,6 +9,7 @@ export interface OptionsDraft {
   altarsHotkey: string;
   debugHotkey: string;
   debugShot: boolean;
+  experimentalCapture: boolean;
   expeditionAutomatic: boolean;
   runeshapeAutomatic: boolean;
   logbookAutomatic: boolean;
@@ -47,6 +48,7 @@ export function draftFromSettings(settings: {
   altarsHotkey?: string;
   debugHotkey?: string;
   debugShot?: boolean;
+  experimentalCapture?: boolean;
   expeditionAutomatic?: boolean;
   runeshapeAutomatic?: boolean;
   logbookAutomatic?: boolean;
@@ -74,6 +76,7 @@ export function draftFromSettings(settings: {
     altarsHotkey: settings.altarsHotkey ?? "Ctrl+Shift+R",
     debugHotkey: settings.debugHotkey ?? "Alt+W",
     debugShot: Boolean(settings.debugShot),
+    experimentalCapture: settings.experimentalCapture === true,
     expeditionAutomatic: settings.expeditionAutomatic !== false,
     runeshapeAutomatic: settings.runeshapeAutomatic !== false,
     logbookAutomatic: settings.logbookAutomatic !== false,

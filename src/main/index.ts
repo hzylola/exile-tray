@@ -8,6 +8,7 @@ import {
   dialog,
   globalShortcut,
   shell,
+  Notification,
 } from "electron";
 import { fork, spawn, ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync, createWriteStream, unlinkSync } from "node:fs";
@@ -31,17 +32,20 @@ import { recognizeRewardImage } from "../core/recognition/recognize.js";
 import { ScanProgress, ScanResult } from "../core/recognition/scan.js";
 import { applyRecommendation, recommendSettingsFrom } from "../core/applyRecommend.js";
 import { nextWatchState, RouteDecision, WatchState, runeshapePresent } from "../core/router.js";
-import { cropRaster, decodeImage, encodePng, Raster } from "../core/recognition/image.js";
+import { encodePng, Raster } from "../core/recognition/image.js";
 import { favoursCues, probeFromParts, worldMapCues } from "../core/windowCues.js";
+import { isTransientCaptureError, noteBlankFrame, BlankWatch } from "../core/capturePolicy.js";
 import { calibrationForSize, clearCalibration, SavedArea } from "../core/calibration.js";
 import { CONFIRM_WAIT_MS, emptyConfirm, noteCheapCheck, noteFalseTrigger, ConfirmState, WatchTarget } from "../core/confirmTarget.js";
-import { sampleFrame, signaturesClose } from "../core/frameSignature.js";
-import { findLogbookTooltip, LogbookScanResult } from "../core/recognition/logbook.js";
+import { signaturesClose } from "../core/frameSignature.js";
+import { LogbookScanResult } from "../core/recognition/logbook.js";
 import { lockMatchesWindow, LockKind, RegionLock, scaleRect } from "../core/regionLock.js";
 import { decodeSignature, FrameSignature, signatureDistance } from "../core/frameSignature.js";
 import { EventLoopLagMonitor } from "../core/eventLoopLag.js";
 import { expeditionWorthDrawing } from "../core/expeditionDraw.js";
-import { formatTriggeredScan, StateShotBuffer } from "../core/stateShot.js";
+import { formatStateShotError, formatTriggeredScan, StateShotBuffer } from "../core/stateShot.js";
+import { frameIsBlank, frameIsInvalid } from "../core/tickCapture.js";
+import { sampleFrame } from "../core/frameSignature.js";
 import { DebugRecorder } from "../core/debugRecord.js";
 import { DrawnScan, expeditionDrawn, logbookDrawn, ritualDrawn, sameDrawnResult } from "../core/scanDraw.js";
 import { RitualScanResult } from "../core/recognition/altars/scan.js";
@@ -56,7 +60,7 @@ import { createBuiltinPlugins } from "../plugins/builtins.js";
 import { AppUpdater } from "./appUpdater.js";
 import { PluginCatalogService } from "./pluginCatalog.js";
 import { CATALOG_MANIFESTS } from "../core/plugins/state.js";
-import { escapeIsDown, escapeScriptPath, hostScriptPath, WindowsHost } from "./capture.js";
+import { captureGameWindow, captureScriptPath, escapeIsDown, escapeScriptPath, hostScriptPath, WindowsHost } from "./capture.js";
 import { CaptureClient, captureHelperPath } from "./captureClient.js";
 import { initAppLog, logEvent } from "./appLog.js";
 import { formatScanLog, saveFailedCapture } from "./scanDiagnostics.js";
@@ -101,8 +105,11 @@ let captureClient: CaptureClient | null = null;
 let confirmState: ConfirmState = emptyConfirm();
 let calibration: { expedition: SavedArea | null; altars: SavedArea | null } = { expedition: null, altars: null };
 let lastFocusTitle = "";
+let lastGameFocused = false;
+let blankWatch: BlankWatch = { since: null };
+let lastMapRect: { x: number; y: number; width: number; height: number } | null = null;
 let lastScanPicture: Buffer | null = null;
-let pendingAutoCapture: { kind: "expedition" | "altars" | "logbook"; image: Raster; path: string; capture: { x: number; y: number; width: number; height: number; path: string; title: string; dpiScale?: number } } | null = null;
+let pendingAutoCapture: { kind: "expedition" | "altars" | "logbook"; path: string; capture: { x: number; y: number; width: number; height: number; path: string; title: string; dpiScale?: number } } | null = null;
 let clickDismiss: ClickDismissState = { ignoreHeld: false };
 let dismissPollBusy = false;
 let settings: AppSettings;
@@ -1101,22 +1108,188 @@ function logbookInWorker(imagePath: string, session: number): Promise<LogbookSca
   }, (message) => (message.type === "scan-result" && message.scan ? message.scan as LogbookScanResult : null));
 }
 
+function experimentalCaptureOn(): boolean {
+  return settings.experimentalCapture === true && captureClient !== null;
+}
+
+function startExperimentalHelper(): void {
+  if (process.platform !== "win32" || !settings.experimentalCapture) return;
+  if (!captureClient) {
+    captureClient = new CaptureClient(captureHelperPath(app.getAppPath()), {
+      logPath: join(dataDir(), "exile-capture.log"),
+      log: (line) => logEvent(line),
+    });
+  }
+  captureClient.start();
+}
+
+function stopExperimentalHelper(): void {
+  captureClient?.stop();
+  captureClient = null;
+}
+
+async function switchToSafeCapture(step: string, error: unknown): Promise<void> {
+  const message = error instanceof Error ? error.message : String(error);
+  logEvent(`experimental capture failed at ${step}: ${message}`);
+  settings = { ...settings, experimentalCapture: false };
+  saveSettingsFile();
+  stopExperimentalHelper();
+  lastNotice = "Experimental version hit an error. Switched to the safe version.";
+  if (Notification.isSupported()) {
+    new Notification({ title: "Exile Tray", body: lastNotice }).show();
+  }
+  overlay?.showStatus(lastNotice, 3);
+  broadcast();
+}
+
+interface WatchInfo {
+  method: string;
+  width: number;
+  height: number;
+  x: number;
+  y: number;
+  dpiScale: number;
+  captureMs: number;
+  gapMs: number;
+}
+
+interface CheapCheck {
+  target: WatchTarget | null;
+  kind: "expedition" | "altars" | "logbook" | "none";
+  cues: string;
+  rect: { x: number; y: number; width: number; height: number } | null;
+}
+
+function transientOrSkip(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return isTransientCaptureError(message) || message === "blank-skip";
+}
+
+async function noteExperimentalBlank(image: Raster): Promise<"ok" | "skip"> {
+  const blank = frameIsInvalid(image) || frameIsBlank(image);
+  const noted = noteBlankFrame(blankWatch, blank, Date.now());
+  blankWatch = noted.state;
+  if (noted.fail) throw new Error("The capture helper returned a blank frame for several seconds.");
+  if (noted.skip) return "skip";
+  return "ok";
+}
+
+async function experimentalInfo(title: string): Promise<WatchInfo> {
+  if (!captureClient) throw new Error("The capture helper is not running.");
+  const info = await captureClient.attach(title);
+  return info;
+}
+
+async function safeProbe(title: string): Promise<WatchInfo & { path: string }> {
+  if (!windowsHost) throw new Error("The Windows helper is not running.");
+  const path = join(tmpdir(), `exile-tray-probe-${process.pid}.png`);
+  const started = Date.now();
+  const probe = await windowsHost.probe(title, path, 640);
+  return {
+    method: "printwindow-probe",
+    width: probe.width,
+    height: probe.height,
+    x: probe.x,
+    y: probe.y,
+    dpiScale: probe.dpiScale ?? 1,
+    captureMs: Date.now() - started,
+    gapMs: 0,
+    path,
+  };
+}
+
+async function cheapSafeCheck(title: string, runeshapeAuto: boolean, altarsAuto: boolean, logbookAuto: boolean): Promise<{ info: WatchInfo; check: CheapCheck }> {
+  const info = await safeProbe(title);
+  calibration = calibrationForSize(calibration, info.width, info.height, info.dpiScale);
+  const watched = await watchInWorker(info.path, "cheap", undefined, {
+    windowWidth: info.width,
+    windowHeight: info.height,
+    runeshapeAuto,
+    altarsAuto,
+    logbookAuto,
+    expedition: calibration.expedition,
+    altars: calibration.altars,
+  });
+  removeCaptureFile(info.path);
+  return {
+    info,
+    check: {
+      target: (watched.target ?? null) as CheapCheck["target"],
+      kind: watched.decision.kind === "expedition" || watched.decision.kind === "altars" || watched.decision.kind === "logbook" ? watched.decision.kind : "none",
+      cues: watched.cues ?? watched.decision.reason,
+      rect: watched.region,
+    },
+  };
+}
+
+async function cheapExperimentalCheck(title: string, runeshapeAuto: boolean, altarsAuto: boolean, logbookAuto: boolean): Promise<{ info: WatchInfo; check: CheapCheck } | null> {
+  const info = await experimentalInfo(title);
+  calibration = calibrationForSize(calibration, info.width, info.height, info.dpiScale);
+  if (!captureClient) throw new Error("The capture helper is not running.");
+  // Idle checks read the same rectangles 0.5.4 used. A full FRAME stays off this path.
+  const top = await captureClient.rect(0, 0, info.width, Math.max(32, Math.round(info.height * 0.12)));
+  if (await noteExperimentalBlank(top.image) === "skip") return null;
+  const map = worldMapCues(probeFromParts(info.width, info.height, [{ image: top.image, x: 0, y: 0 }]));
+  if (map.open && logbookAuto) return { info, check: { target: "map", kind: "logbook", cues: map.cues.join(","), rect: lastMapRect } };
+  if (map.open) return { info, check: { target: null, kind: "none", cues: map.cues.join(","), rect: null } };
+
+  if (runeshapeAuto) {
+    const rect = calibration.expedition?.rect ?? {
+      x: 0,
+      y: 0,
+      width: Math.round(info.width * (info.width / Math.max(1, info.height) >= 2.15 ? 0.48 : 0.42)),
+      height: info.height,
+    };
+    const region = await captureClient.rect(rect.x, rect.y, rect.width, rect.height);
+    if (await noteExperimentalBlank(region.image) === "skip") return null;
+    if (runeshapePresent(probeFromParts(info.width, info.height, [{ image: region.image, x: region.rectX, y: region.rectY }]))) {
+      return { info, check: { target: "expedition", kind: "expedition", cues: "runes", rect: calibration.expedition?.rect ?? rect } };
+    }
+  }
+  if (altarsAuto) {
+    const rect = calibration.altars?.rect ?? {
+      x: 0,
+      y: 0,
+      width: Math.round(info.width * 0.92),
+      height: Math.round(info.height * 0.82),
+    };
+    const region = await captureClient.rect(rect.x, rect.y, rect.width, rect.height);
+    if (await noteExperimentalBlank(region.image) === "skip") return null;
+    const favours = favoursCues(probeFromParts(info.width, info.height, [{ image: region.image, x: region.rectX, y: region.rectY }]));
+    if (favours.open) return { info, check: { target: "altars", kind: "altars", cues: favours.cues.join(","), rect } };
+  }
+  return { info, check: { target: null, kind: "none", cues: map.cues.join(",") || "none", rect: null } };
+}
+
+async function readKeepSamples(title: string, check: CheapCheck, info: WatchInfo): Promise<FrameSignature | null> {
+  const rect = check.rect ?? (check.target === "map" ? lastMapRect : null);
+  if (!rect) return null;
+  if (experimentalCaptureOn() && captureClient) {
+    const region = await captureClient.rect(rect.x, rect.y, rect.width, rect.height);
+    if (await noteExperimentalBlank(region.image) === "skip") return null;
+    return sampleFrame(region.image);
+  }
+  if (!windowsHost) return null;
+  const path = join(tmpdir(), `exile-tray-region-${process.pid}.png`);
+  await windowsHost.region(title, path, rect);
+  const watched = await watchInWorker(path, "region", check.kind);
+  removeCaptureFile(path);
+  void info;
+  return watched.samples;
+}
+
 async function watchGameScreen(): Promise<void> {
-  if (watchBusy || scanLive || process.platform !== "win32" || !captureClient) return;
+  if (watchBusy || scanLive || process.platform !== "win32" || !windowsHost) return;
   if (debugRecorder.expired()) void stopDebugRecording();
   lagMonitor.setActivity("watch");
   const title = adapter?.snapshot().foregroundTitle ?? "";
   const gameFocused = title === "Path of Exile 2";
-  const regainedFocus = gameFocused && lastFocusTitle !== "" && lastFocusTitle !== "Path of Exile 2";
-  if (title !== lastFocusTitle) {
-    logEvent(`focus ${lastFocusTitle || "none"} -> ${title || "none"}`);
-    lastFocusTitle = title;
+  if (gameFocused !== lastGameFocused) {
+    logEvent(gameFocused ? "focus game gained" : "focus game lost");
+    lastGameFocused = gameFocused;
   }
+  lastFocusTitle = gameFocused ? "Path of Exile 2" : "";
   overlay?.noteGameFocus(gameFocused);
-  if (regainedFocus) {
-    const handle = overlay?.nativeHandle();
-    if (captureClient && handle) void captureClient.setTopmost(handle).catch(() => undefined);
-  }
   if (title !== "Path of Exile 2") {
     if (watchState.showing) {
       watchState = nextWatchState(watchState, { kind: "none", atlas: false, elapsedMs: 0, reason: "Game is not focused" }, "");
@@ -1124,7 +1297,7 @@ async function watchGameScreen(): Promise<void> {
         overlay?.hide();
         stopEscapePoll();
         clearRememberedDraw();
-        noteDebugCheck("game-unfocused", "none", null, "hide", { hideReason: "game lost focus", focus: title || "none" });
+        noteDebugCheck("game-unfocused", "none", null, "hide", { hideReason: "game lost focus", focus: "other" });
       }
     }
     lagMonitor.setActivity("idle");
@@ -1140,19 +1313,19 @@ async function watchGameScreen(): Promise<void> {
   watchBusy = true;
   const started = Date.now();
   try {
-    const info = await captureClient.attach(title);
-    calibration = calibrationForSize(calibration, info.width, info.height, info.dpiScale);
-    const first = await cheapTargetCheck(info, runeshapeAuto, altarsAuto, logbookAuto);
+    const firstPass = await cheapWatchCheck(title, runeshapeAuto, altarsAuto, logbookAuto);
+    if (!firstPass) return;
+    const { info, check: first } = firstPass;
     if (watchState.showing && first.target && first.kind === watchState.lastKind) {
-      const region = await readTargetRegion(first);
-      const samples = sampleFrame(region.image);
+      const samples = await readKeepSamples(title, first, info);
+      if (!samples) return;
       lastChangeDistance = signatureDistance(lastRegionSamples, samples);
       if (overlay?.visible() && signaturesClose(lastRegionSamples, samples)) {
         lastRegionSamples = samples;
         noteDebugCheck("region-pass", first.kind, lastChangeDistance, "keep", {
           captureMethod: info.method,
-          captureMs: region.captureMs,
-          gapMs: region.gapMs,
+          captureMs: info.captureMs,
+          gapMs: info.gapMs,
           cues: first.cues,
           firstCheck: first.kind,
           scanMs: Date.now() - started,
@@ -1194,109 +1367,101 @@ async function watchGameScreen(): Promise<void> {
     }
     if (noted.action === "confirm") {
       await delay(CONFIRM_WAIT_MS);
-      const secondInfo = await captureClient.info();
-      const second = await cheapTargetCheck(secondInfo, runeshapeAuto, altarsAuto, logbookAuto);
-      const confirmed = noteCheapCheck(confirmState, second.target, Date.now());
+      const secondPass = await cheapWatchCheck(title, runeshapeAuto, altarsAuto, logbookAuto);
+      if (!secondPass) return;
+      const confirmed = noteCheapCheck(confirmState, secondPass.check.target, Date.now());
       confirmState = confirmed.state;
-      if (confirmed.action !== "scan" || second.target !== first.target) {
+      if (confirmed.action !== "scan" || secondPass.check.target !== first.target) {
         confirmState = { ...confirmState, pending: null };
         noteDebugCheck("pixel-pass", first.kind, null, "unconfirmed", {
-          captureMethod: secondInfo.method,
-          captureMs: secondInfo.captureMs,
-          gapMs: secondInfo.gapMs,
-          cues: second.cues,
+          captureMethod: secondPass.info.method,
+          captureMs: secondPass.info.captureMs,
+          gapMs: secondPass.info.gapMs,
+          cues: secondPass.check.cues,
           firstCheck: first.kind,
-          secondCheck: second.kind,
+          secondCheck: secondPass.check.kind,
           scanMs: Date.now() - started,
         });
         return;
       }
-      await runConfirmedTarget(second, secondInfo, started);
+      await runConfirmedTarget(secondPass.check, secondPass.info, started, title);
       return;
     }
-    await runConfirmedTarget(first, info, started);
+    await runConfirmedTarget(first, info, started, title);
   } catch (error) {
+    if (transientOrSkip(error)) return;
+    if (experimentalCaptureOn()) {
+      await switchToSafeCapture(captureClient?.lastStep || "watch", error);
+      return;
+    }
     logEvent(`watch missed ${error instanceof Error ? error.message : String(error)}`);
   } finally {
+    removeCaptureFile(join(tmpdir(), `exile-tray-probe-${process.pid}.png`));
+    removeCaptureFile(join(tmpdir(), `exile-tray-region-${process.pid}.png`));
     watchBusy = false;
     lagMonitor.setActivity("idle");
   }
 }
 
-interface CheapCheck {
-  target: WatchTarget | null;
-  kind: "expedition" | "altars" | "logbook" | "none";
-  cues: string;
-  rect: { x: number; y: number; width: number; height: number } | null;
-}
-
-async function cheapTargetCheck(
-  info: { width: number; height: number; x: number; y: number },
-  runeshapeAuto: boolean,
-  altarsAuto: boolean,
-  logbookAuto: boolean,
-): Promise<CheapCheck> {
-  if (!captureClient) return { target: null, kind: "none", cues: "", rect: null };
-  // Map cues live in the top band. A confirmed map skips Runes and Altars.
-  const top = await captureClient.rect(0, 0, info.width, Math.max(32, Math.round(info.height * 0.12)));
-  const map = worldMapCues(cueCanvas(info, [{ image: top.image, x: 0, y: 0 }]));
-  if (map.open && logbookAuto) {
-    return { target: "map", kind: "logbook", cues: map.cues.join(","), rect: null };
-  }
-  if (map.open) return { target: null, kind: "none", cues: map.cues.join(","), rect: null };
-
-  if (runeshapeAuto) {
-    const rect = calibration.expedition?.rect ?? {
-      x: 0,
-      y: 0,
-      width: Math.round(info.width * (info.width / Math.max(1, info.height) >= 2.15 ? 0.48 : 0.42)),
-      height: info.height,
-    };
-    const region = await captureClient.rect(rect.x, rect.y, rect.width, rect.height);
-    if (runeshapePresent(cueCanvas(info, [{ image: region.image, x: region.rectX, y: region.rectY }]))) {
-      return { target: "expedition", kind: "expedition", cues: "runes", rect: calibration.expedition?.rect ?? rect };
+async function cheapWatchCheck(title: string, runeshapeAuto: boolean, altarsAuto: boolean, logbookAuto: boolean): Promise<{ info: WatchInfo; check: CheapCheck } | null> {
+  if (experimentalCaptureOn()) {
+    try {
+      return await cheapExperimentalCheck(title, runeshapeAuto, altarsAuto, logbookAuto);
+    } catch (error) {
+      if (transientOrSkip(error)) return null;
+      await switchToSafeCapture(captureClient?.lastStep || "watch", error);
     }
   }
-  if (altarsAuto) {
-    const rect = calibration.altars?.rect ?? {
-      x: 0,
-      y: 0,
-      width: Math.round(info.width * 0.92),
-      height: Math.round(info.height * 0.82),
-    };
-    const region = await captureClient.rect(rect.x, rect.y, rect.width, rect.height);
-    const favours = favoursCues(cueCanvas(info, [{ image: region.image, x: region.rectX, y: region.rectY }]));
-    if (favours.open) return { target: "altars", kind: "altars", cues: favours.cues.join(","), rect };
+  return cheapSafeCheck(title, runeshapeAuto, altarsAuto, logbookAuto);
+}
+
+async function captureFullPng(title: string, imagePath: string): Promise<WatchInfo> {
+  if (experimentalCaptureOn() && captureClient) {
+    try {
+      const info = await captureClient.attach(title);
+      const frame = await captureClient.frame();
+      if (await noteExperimentalBlank(frame.image) !== "skip") {
+        await writeFile(imagePath, encodePng(frame.image));
+        return { ...info, width: frame.image.width, height: frame.image.height };
+      }
+    } catch (error) {
+      if (transientOrSkip(error)) throw error;
+      await switchToSafeCapture(captureClient?.lastStep || "full", error);
+    }
   }
-  return { target: null, kind: "none", cues: map.cues.join(",") || "none", rect: null };
+  if (!windowsHost) throw new Error("The Windows helper is not running.");
+  const captured = await windowsHost.capture(title, imagePath);
+  return {
+    method: "printwindow",
+    width: captured.width,
+    height: captured.height,
+    x: captured.x,
+    y: captured.y,
+    dpiScale: captured.dpiScale ?? 1,
+    captureMs: 0,
+    gapMs: 0,
+  };
 }
 
-/** Place captured rectangles on the cue probe. Empty window areas stay black. */
-function cueCanvas(info: { width: number; height: number }, parts: Array<{ image: Raster; x: number; y: number }>): Raster {
-  return probeFromParts(info.width, info.height, parts);
-}
-
-async function readTargetRegion(check: CheapCheck) {
-  if (!captureClient) throw new Error("The capture helper is not running.");
-  if (!check.rect) return captureClient.frame();
-  return captureClient.rect(check.rect.x, check.rect.y, check.rect.width, check.rect.height);
-}
-
-async function runConfirmedTarget(check: CheapCheck, info: { method: string; width: number; height: number; x: number; y: number; dpiScale: number; captureMs: number; gapMs: number }, started: number): Promise<void> {
-  if (!captureClient || !check.target) return;
+async function runConfirmedTarget(check: CheapCheck, info: WatchInfo, started: number, title: string): Promise<void> {
+  if (!check.target) return;
   const scanStarted = Date.now();
-  let image: Raster;
   let origin = { x: 0, y: 0 };
   let kind: "expedition" | "altars" | "logbook" = check.kind === "none" ? "logbook" : check.kind;
+  const path = scanCapturePath(scanSessions.id() + 1);
+  let width = info.width;
+  let height = info.height;
+  let method = info.method;
   if (check.target === "map") {
-    // Only the world-map path takes a full frame, and only out of the cheap checks.
-    const full = await captureClient.frame();
-    image = full.image;
-    const tooltip = findLogbookTooltip(image);
-    if (!tooltip) {
+    const fullPath = join(tmpdir(), `exile-tray-full-${process.pid}.png`);
+    const full = await captureFullPng(title, fullPath);
+    method = full.method;
+    const tooltip = await watchInWorker(fullPath, "tooltip");
+    if (!tooltip.region) {
+      removeCaptureFile(fullPath);
       confirmState = noteFalseTrigger(confirmState, "map", Date.now());
       noteDebugCheck("pixel-pass", "none", null, "false-trigger", {
-        captureMethod: full.method,
+        captureMethod: method,
         captureMs: full.captureMs,
         gapMs: full.gapMs,
         cues: check.cues,
@@ -1307,58 +1472,80 @@ async function runConfirmedTarget(check: CheapCheck, info: { method: string; wid
       });
       return;
     }
+    const cropped = await watchInWorker(fullPath, "crop", undefined, { rect: tooltip.region, outPath: path });
+    removeCaptureFile(fullPath);
+    lastMapRect = tooltip.region;
+    origin = { x: tooltip.region.x, y: tooltip.region.y };
+    width = cropped.width;
+    height = cropped.height;
     kind = "logbook";
-  } else {
-    const region = await readTargetRegion(check);
-    image = region.image;
-    origin = { x: region.rectX, y: region.rectY };
-    if ((check.target === "expedition" && !calibration.expedition) || (check.target === "altars" && !calibration.altars)) {
-      // The first real window is located from one full frame, off the tray thread.
-      const full = await captureClient.frame();
-      const locatePath = join(tmpdir(), `exile-tray-locate-${process.pid}.png`);
-      await writeFile(locatePath, encodePng(full.image));
-      const located = await watchInWorker(locatePath, "locate", check.target);
-      removeCaptureFile(locatePath);
-      if (!located.region) {
-        confirmState = noteFalseTrigger(confirmState, check.target, Date.now());
-        noteDebugCheck("pixel-pass", "none", null, "false-trigger", {
-          captureMethod: full.method,
-          captureMs: full.captureMs,
-          gapMs: full.gapMs,
-          cues: check.cues,
-          firstCheck: check.kind,
-          secondCheck: check.kind,
-          trigger: check.target,
-          scanMs: Date.now() - scanStarted,
-        });
-        return;
-      }
-      const saved = { rect: located.region, windowWidth: full.width, windowHeight: full.height, dpiScale: full.dpiScale };
-      if (check.target === "expedition") calibration.expedition = saved;
-      else calibration.altars = saved;
-      saveCalibration();
-      image = cropRaster(full.image, located.region);
-      origin = { x: located.region.x, y: located.region.y };
+    lastRegionSamples = cropped.samples;
+  } else if ((check.target === "expedition" && !calibration.expedition) || (check.target === "altars" && !calibration.altars)) {
+    const fullPath = join(tmpdir(), `exile-tray-full-${process.pid}.png`);
+    const full = await captureFullPng(title, fullPath);
+    method = full.method;
+    const located = await watchInWorker(fullPath, "locate", check.target);
+    if (!located.region) {
+      removeCaptureFile(fullPath);
+      confirmState = noteFalseTrigger(confirmState, check.target, Date.now());
+      noteDebugCheck("pixel-pass", "none", null, "false-trigger", {
+        captureMethod: method,
+        captureMs: full.captureMs,
+        gapMs: full.gapMs,
+        cues: check.cues,
+        firstCheck: check.kind,
+        secondCheck: check.kind,
+        trigger: check.target,
+        scanMs: Date.now() - scanStarted,
+      });
+      return;
     }
+    const saved = { rect: located.region, windowWidth: full.width, windowHeight: full.height, dpiScale: full.dpiScale };
+    if (check.target === "expedition") calibration.expedition = saved;
+    else calibration.altars = saved;
+    saveCalibration();
+    const cropped = await watchInWorker(fullPath, "crop", undefined, { rect: located.region, outPath: path });
+    removeCaptureFile(fullPath);
+    origin = { x: located.region.x, y: located.region.y };
+    width = cropped.width;
+    height = cropped.height;
+    lastRegionSamples = cropped.samples;
+  } else if (check.rect && experimentalCaptureOn() && captureClient) {
+    const region = await captureClient.rect(check.rect.x, check.rect.y, check.rect.width, check.rect.height);
+    if (await noteExperimentalBlank(region.image) === "skip") throw new Error("blank-skip");
+    await writeFile(path, encodePng(region.image));
+    origin = { x: region.rectX, y: region.rectY };
+    width = region.image.width;
+    height = region.image.height;
+    method = region.method;
+    lastRegionSamples = sampleFrame(region.image);
+  } else if (check.rect && windowsHost) {
+    const captured = await windowsHost.region(title, path, check.rect);
+    origin = { x: check.rect.x, y: check.rect.y };
+    width = check.rect.width;
+    height = check.rect.height;
+    method = "printwindow-region";
+    const watched = await watchInWorker(path, "region", check.kind);
+    lastRegionSamples = watched.samples;
+    void captured;
+  } else {
+    return;
   }
-  const path = scanCapturePath(scanSessions.id() + 1);
-  const png = encodePng(image);
-  await writeFile(path, png);
+  const png = await readFile(path);
   lastScanPicture = png;
   const screen = {
     x: info.x + origin.x,
     y: info.y + origin.y,
-    width: image.width,
-    height: image.height,
+    width,
+    height,
     path,
     title: "Path of Exile 2",
     dpiScale: info.dpiScale,
   };
-  pendingAutoCapture = { kind, image, path, capture: screen };
-  lastRegionSamples = sampleFrame(image);
+  pendingAutoCapture = { kind, path, capture: screen };
   watchState = { misses: 0, lastHash: null, lastKind: kind, showing: true };
   noteDebugCheck("pixel-pass", kind, lastChangeDistance, "scan", {
-    captureMethod: info.method,
+    captureMethod: method,
     captureMs: info.captureMs,
     gapMs: info.gapMs,
     cues: check.cues,
@@ -1374,7 +1561,7 @@ async function runConfirmedTarget(check: CheapCheck, info: { method: string; wid
   }
   await handleHotkey("auto");
   pendingAutoCapture = null;
-  lastDebugReport = [`watchMs: ${Date.now() - started}`, `route: ${kind}`, `capture: ${info.method}`];
+  lastDebugReport = [`watchMs: ${Date.now() - started}`, `route: ${kind}`, `capture: ${method}`];
 }
 
 function saveCalibration(): void {
@@ -1497,6 +1684,8 @@ interface WatchReply {
   height: number;
   elapsedMs: number;
   matches: boolean;
+  target?: string | null;
+  cues?: string;
 }
 
 function startWatchWorker(): void {
@@ -1510,7 +1699,7 @@ function startWatchWorker(): void {
   });
 }
 
-function watchInWorker(imagePath: string, type: "watch" | "region" | "locate", kind?: string): Promise<WatchReply> {
+function watchInWorker(imagePath: string, type: "watch" | "region" | "locate" | "cheap" | "tooltip" | "crop", kind?: string, extra?: Record<string, unknown>): Promise<WatchReply> {
   startWatchWorker();
   const child = watchWorker;
   if (!child) return Promise.reject(new Error("The screen worker is not running."));
@@ -1520,7 +1709,7 @@ function watchInWorker(imagePath: string, type: "watch" | "region" | "locate", k
       child.off("message", onMessage);
       reject(new Error("The screen check timed out."));
     }, type === "locate" ? 15000 : 4000);
-    const onMessage = (message: { type?: string; requestId?: number; decision?: RouteDecision; hash?: string; samples?: number[]; region?: WatchReply["region"]; width?: number; height?: number; elapsedMs?: number; matches?: boolean; message?: string }) => {
+    const onMessage = (message: { type?: string; requestId?: number; decision?: RouteDecision; hash?: string; samples?: number[]; region?: WatchReply["region"]; width?: number; height?: number; elapsedMs?: number; matches?: boolean; target?: string | null; cues?: string; message?: string }) => {
       if (message.requestId !== requestId) return;
       child.off("message", onMessage);
       clearTimeout(timer);
@@ -1537,10 +1726,12 @@ function watchInWorker(imagePath: string, type: "watch" | "region" | "locate", k
         height: message.height ?? 1,
         elapsedMs: message.elapsedMs ?? 0,
         matches: message.matches !== false,
+        target: message.target,
+        cues: message.cues,
       });
     };
     child.on("message", onMessage);
-    child.send({ type, requestId, imagePath, kind });
+    child.send({ type, requestId, imagePath, kind, ...extra });
   });
 }
 
@@ -1557,19 +1748,13 @@ async function handleDebugShot(): Promise<void> {
       fallback = true;
       const title = adapter?.snapshot().foregroundTitle ?? "";
       if (title !== "Path of Exile 2") {
-        lastNotice = "The state-shot buffer is empty and the game is not focused.";
-        broadcast();
-        return;
+        throw new Error("The state-shot buffer is empty and the game is not focused.");
       }
-      if (!captureClient) {
-        lastNotice = "The capture helper is not running.";
-        broadcast();
-        return;
-      }
-      await captureClient.attach(title);
-      const shot = await captureClient.frame();
-      const frame = encodePng(shot.image);
-      const capture = { width: shot.image.width, height: shot.image.height };
+      const shotPath = join(tmpdir(), `exile-tray-state-${process.pid}.png`);
+      const shot = await captureFullPng(title, shotPath);
+      const frame = await readFile(shotPath);
+      removeCaptureFile(shotPath);
+      const capture = { width: shot.width, height: shot.height };
       shots = [{
         at: new Date().toISOString(),
         frame,
@@ -1599,7 +1784,15 @@ async function handleDebugShot(): Promise<void> {
       ? `State-shot buffer was empty. Saved a fresh capture to ${folder}`
       : `Saved ${shots.length} state shot${shots.length === 1 ? "" : "s"} to ${folder}`;
   } catch (error) {
-    lastNotice = error instanceof Error ? error.message : String(error);
+    const message = error instanceof Error ? error.message : String(error);
+    lastNotice = message;
+    const report = join(folder, `state-${stamp}-error.txt`);
+    try {
+      await writeFile(report, formatStateShotError(VERSION, message), "utf8");
+      logEvent(`state shot failed: ${message}`);
+    } catch {
+      logEvent(`state shot failed: ${message}`);
+    }
   } finally {
     stateShotSaving = false;
     broadcast();
@@ -1845,24 +2038,45 @@ async function captureFocusedWindow(title: string, imagePath: string): Promise<{
   const epoch = currentScanSession() ?? scanEpoch;
   if (!scanSessions.canDraw(epoch)) throw new Error("The previous reward scan was abandoned.");
   try {
-    let capture: { x: number; y: number; width: number; height: number; path: string; title: string } | undefined;
-    if (captureClient) {
-      const info = await captureClient.attach(title);
-      const frame = await captureClient.frame();
-      const png = encodePng(frame.image);
-      await writeFile(imagePath, png);
-      lastScanPicture = png;
-      capture = {
-        title,
-        x: info.x,
-        y: info.y,
-        width: frame.image.width,
-        height: frame.image.height,
-        path: imagePath,
-      };
-      logEvent(`capture ${frame.method} ${frame.captureMs.toFixed(1)}ms gap ${frame.gapMs.toFixed(1)}ms`);
+    let capture: { x: number; y: number; width: number; height: number; path: string; title: string; dpiScale?: number } | undefined;
+    if (experimentalCaptureOn() && captureClient) {
+      try {
+        const info = await captureClient.attach(title);
+        const frame = await captureClient.frame();
+        if (await noteExperimentalBlank(frame.image) === "skip") {
+          throw new Error("blank-skip");
+        }
+        const png = encodePng(frame.image);
+        await writeFile(imagePath, png);
+        lastScanPicture = png;
+        capture = {
+          title,
+          x: info.x,
+          y: info.y,
+          width: frame.image.width,
+          height: frame.image.height,
+          path: imagePath,
+          dpiScale: info.dpiScale,
+        };
+        logEvent(`capture ${frame.method} ${frame.captureMs.toFixed(1)}ms gap ${frame.gapMs.toFixed(1)}ms`);
+      } catch (error) {
+        if (!transientOrSkip(error)) await switchToSafeCapture(captureClient.lastStep || "hotkey", error);
+      }
     }
-    if (!capture) throw new Error("The game window could not be captured.");
+    if (!capture && windowsHost) {
+      try {
+        capture = await windowsHost.capture(title, imagePath);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        if (/not focused|minimized|too small/i.test(message)) throw error;
+      }
+    }
+    if (!capture) {
+      capture = await captureGameWindow(captureScriptPath(app.getAppPath()), title, imagePath);
+      logEvent(`capture printwindow ${capture.width}x${capture.height}`);
+    } else if (!experimentalCaptureOn()) {
+      logEvent(`capture printwindow ${capture.width}x${capture.height}`);
+    }
     if (!scanSessions.canDraw(epoch)) throw new Error("The previous reward scan was abandoned.");
     activeCapture = capture;
     if (settings.debugShot) pendingShotFrame = await readFile(capture.path);
@@ -2123,16 +2337,9 @@ function makePluginHost(pluginId: string, setTray: (items: TrayMenuItem[]) => vo
           return;
         }
         lagMonitor.setActivity("draw");
-        const overlayHandle = overlay?.nativeHandle();
-        if (captureClient && overlayHandle) {
-          const above = await captureClient.aboveGame(overlayHandle).catch(() => false);
-          overlay?.ensureAboveGame(above);
-          if (!above) await captureClient.setTopmost(overlayHandle).catch(() => undefined);
-        } else {
-          overlay?.ensureAboveGame(false);
-        }
+        overlay?.ensureAboveGame(false);
         overlay?.show(capture, priced, autoOverlay ? 0 : settings.overlayTimeoutSeconds);
-        if (captureClient && priced.badges?.length) {
+        if (experimentalCaptureOn() && captureClient && priced.badges?.length) {
           const windowX = captureClient.lastInfo?.x ?? capture.x;
           const windowY = captureClient.lastInfo?.y ?? capture.y;
           void captureClient.mask(priced.badges.map((badge) => ({
@@ -2285,6 +2492,8 @@ function registerIpc(): void {
     }
     syncHotkey();
     if (!registeredHotkey) probeHotkeyAvailability();
+    if (settings.experimentalCapture) startExperimentalHelper();
+    else stopExperimentalHelper();
     broadcast();
     return { ok: true, settings, hotkeyError, error: null };
   });
@@ -2429,8 +2638,7 @@ if (!gotLock) {
     if (process.platform === "win32") {
       windowsHost = new WindowsHost(hostScriptPath(app.getAppPath()));
       windowsHost.start();
-      captureClient = new CaptureClient(captureHelperPath(app.getAppPath()));
-      captureClient.start();
+      if (settings.experimentalCapture) startExperimentalHelper();
     }
     startScanWorker();
     startWatchWorker();

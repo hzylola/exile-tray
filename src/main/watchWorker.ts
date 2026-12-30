@@ -1,22 +1,33 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import os from "node:os";
 
 os.setPriority(0, os.constants.priority.PRIORITY_BELOW_NORMAL);
 import { classifyRaster, RouteDecision, runeshapePresent } from "../core/router.js";
 import { favoursCues } from "../core/windowCues.js";
-import { decodeImage, Raster } from "../core/recognition/image.js";
+import { cropRaster, decodeImage, encodePng, Raster } from "../core/recognition/image.js";
 import { detectRuneshapePanelDetailed, expectedPanelRect } from "../core/recognition/panel.js";
 import { findLogbookTooltip } from "../core/recognition/logbook.js";
 import { locateFavoursGrid } from "../core/recognition/altars/grid.js";
 import { Rect } from "../core/recognition/image.js";
 import { sampleFrame } from "../core/frameSignature.js";
 import { regionStillMatches } from "../core/regionMatch.js";
+import { cheapTargetFromImage } from "../core/cheapTarget.js";
+import { SavedArea } from "../core/calibration.js";
 
 interface WatchMessage {
   type?: string;
   requestId?: number;
   imagePath?: string;
+  outPath?: string;
   kind?: string;
+  windowWidth?: number;
+  windowHeight?: number;
+  runeshapeAuto?: boolean;
+  altarsAuto?: boolean;
+  logbookAuto?: boolean;
+  expedition?: SavedArea | null;
+  altars?: SavedArea | null;
+  rect?: Rect;
 }
 
 function send(message: unknown): void {
@@ -24,6 +35,83 @@ function send(message: unknown): void {
 }
 
 process.on("message", (message: WatchMessage) => {
+  if (message.type === "cheap" && message.imagePath) {
+    try {
+      const image = decodeImage(readFileSync(message.imagePath));
+      const checked = cheapTargetFromImage(
+        image,
+        { width: message.windowWidth ?? image.width, height: message.windowHeight ?? image.height },
+        {
+          runeshapeAuto: message.runeshapeAuto !== false,
+          altarsAuto: message.altarsAuto !== false,
+          logbookAuto: message.logbookAuto !== false,
+        },
+        { expedition: message.expedition ?? null, altars: message.altars ?? null },
+      );
+      const signature = sampleFrame(image);
+      send({
+        type: "watch-result",
+        requestId: message.requestId,
+        decision: { kind: checked.kind, atlas: checked.kind === "logbook", elapsedMs: 0, reason: checked.cues },
+        hash: signature.samples.join(","),
+        samples: signature.samples,
+        region: checked.rect,
+        width: image.width,
+        height: image.height,
+        matches: Boolean(checked.target),
+        target: checked.target,
+        cues: checked.cues,
+        elapsedMs: 0,
+      });
+    } catch (error) {
+      send({ type: "watch-error", requestId: message.requestId, message: error instanceof Error ? error.message : String(error) });
+    }
+    return;
+  }
+  if (message.type === "tooltip" && message.imagePath) {
+    try {
+      const image = decodeImage(readFileSync(message.imagePath));
+      const region = findLogbookTooltip(image);
+      send({
+        type: "watch-result",
+        requestId: message.requestId,
+        decision: { kind: region ? "logbook" : "none", atlas: Boolean(region), elapsedMs: 0, reason: region ? "tooltip" : "no tooltip" },
+        hash: "",
+        samples: [],
+        region,
+        width: image.width,
+        height: image.height,
+        matches: Boolean(region),
+        elapsedMs: 0,
+      });
+    } catch (error) {
+      send({ type: "watch-error", requestId: message.requestId, message: error instanceof Error ? error.message : String(error) });
+    }
+    return;
+  }
+  if (message.type === "crop" && message.imagePath && message.outPath && message.rect) {
+    try {
+      const image = decodeImage(readFileSync(message.imagePath));
+      const cropped = cropRaster(image, message.rect);
+      writeFileSync(message.outPath, encodePng(cropped));
+      const signature = sampleFrame(cropped);
+      send({
+        type: "watch-result",
+        requestId: message.requestId,
+        decision: { kind: "none", atlas: false, elapsedMs: 0, reason: "crop" },
+        hash: signature.samples.join(","),
+        samples: signature.samples,
+        region: message.rect,
+        width: cropped.width,
+        height: cropped.height,
+        matches: true,
+        elapsedMs: 0,
+      });
+    } catch (error) {
+      send({ type: "watch-error", requestId: message.requestId, message: error instanceof Error ? error.message : String(error) });
+    }
+    return;
+  }
   if (message.type === "locate" && message.imagePath) {
     try {
       const image = decodeImage(readFileSync(message.imagePath));
