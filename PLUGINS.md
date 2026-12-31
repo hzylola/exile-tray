@@ -1,8 +1,8 @@
-# Exile Tray plugins
+# Exile Tray Test plugins
 
-This guide is for a person or an AI coding assistant adding a plugin to Exile Tray 0.5.6.
+This guide is for a person or an AI coding assistant adding a plugin to Exile Tray Test 0.5.9.
 
-Exile Tray is a small host. Features live in plugins. A plugin can be added, enabled, disabled, or removed without changing the other plugins.
+Exile Tray Test is a small host. Features live in plugins. A plugin can be added, enabled, disabled, or removed without changing the other plugins.
 
 This product isn't affiliated with or endorsed by Grinding Gear Games in any way.
 
@@ -31,14 +31,14 @@ Catalog plugins are installed from this repository and can be updated separately
 | `z-trade-expedition` | Z Trade Expedition. Runeshape Combinations prices. |
 | `z-trade-altars` | Z Trade Altars. Ritual Favours prices. |
 
-The catalog is `catalog/plugins.json`. Each entry has a GitHub Release download URL and a SHA-256 checksum. Exile Tray installs a catalog plugin only when that checksum matches. If the catalog cannot be downloaded, the plugins already installed stay in use.
+The catalog is `catalog/plugins.json`. Each entry has a GitHub Release download URL and a SHA-256 checksum. Exile Tray Test installs a catalog plugin only when that checksum matches. If the catalog cannot be downloaded, the plugins already installed stay in use.
 
-User plugins are loaded from the Exile Tray user folder:
+User plugins are loaded from the Exile Tray Test user folder:
 
-- Windows: `%APPDATA%\Exile Tray\plugins\<plugin-folder>\`
+- Windows: `%APPDATA%\exile-tray-test\plugins\<plugin-folder>\`
 - The Options window has **Open plugins folder**.
 
-Removing a built-in checker plugin only stops Exile Tray from managing that official app. It does not uninstall Awakened PoE Trade or Exiled Exchange 2.
+Removing a built-in checker plugin only stops Exile Tray Test from managing that official app. It does not uninstall Awakened PoE Trade or Exiled Exchange 2.
 
 ## Folder layout
 
@@ -85,7 +85,7 @@ function deactivate() {
 module.exports = { activate, deactivate };
 ```
 
-The host calls `activate(host)` when the plugin is enabled at startup, or when the user enables it in Options. It calls `deactivate()` when the plugin is disabled, removed, or Exile Tray quits.
+The host calls `activate(host)` when the plugin is enabled at startup, or when the user enables it in Options. It calls `deactivate()` when the plugin is disabled, removed, or Exile Tray Test quits.
 
 If `activate` throws, the host marks that plugin as failed and keeps the other plugins running.
 

@@ -1,15 +1,15 @@
-# Exile Tray
+# Exile Tray Test
 
-Exile Tray is a Windows tray helper for Path of Exile and Path of Exile 2. It starts the matching official price checker, keeps a local copy of poe.ninja prices, and can read Runeshape rewards locally.
+Exile Tray Test is a Windows tray helper for Path of Exile and Path of Exile 2. It starts the matching official price checker, keeps a local copy of poe.ninja prices, and can read Runeshape rewards locally.
 
 This product isn't affiliated with or endorsed by Grinding Gear Games in any way.
 
 ## Install
 
-Download the latest release from [GitHub Releases](https://github.com/hzylola/exile-tray/releases):
+Download the latest release from [GitHub Releases](https://github.com/hzylola/exile-tray-test/releases):
 
-- `ExileTray-0.5.6-win-x64.exe` — Setup installer. This build can update itself.
-- `ExileTray-0.5.6-portable.exe` — runs without installing Exile Tray. This build checks for updates and opens the release page. It does not replace itself.
+- `ExileTrayTest-0.5.9-win-x64.exe` — Setup installer. This build can update itself.
+- `ExileTrayTest-0.5.9-portable.exe` — runs without installing Exile Tray Test. This build checks for updates and opens the release page. It does not replace itself.
 
 Windows SmartScreen may warn because the files are not signed.
 
@@ -18,18 +18,18 @@ The official price checkers are separate. Install those with their own Setup pro
 - [Awakened PoE Trade](https://github.com/SnosMe/awakened-poe-trade/releases) for Path of Exile
 - [Exiled Exchange 2](https://github.com/Kvan7/Exiled-Exchange-2/releases) for Path of Exile 2
 
-Exile Tray downloads those checkers only from their official GitHub releases.
+Exile Tray Test downloads those checkers only from their official GitHub releases.
 
 ## What it does
 
 - Watches for the Path of Exile and Path of Exile 2 windows. The window title chooses the game, because the two games share program names.
-- Manages two built-in checker plugins: Awakened PoE Trade and Exiled Exchange 2. Removing one of those plugins only stops Exile Tray from managing that app. It does not uninstall it.
-- Installs Z Trade Expedition and Z Trade Altars from the plugin catalog in this repository. Those plugins can be updated without replacing the whole app. Downloads are checked with a SHA-256 checksum. If the catalog cannot be reached, Exile Tray keeps the plugins already installed.
+- Manages two built-in checker plugins: Awakened PoE Trade and Exiled Exchange 2. Removing one of those plugins only stops Exile Tray Test from managing that app. It does not uninstall it.
+- Installs Z Trade Expedition and Z Trade Altars from the plugin catalog in this repository. Those plugins can be updated without replacing the whole app. Downloads are checked with a SHA-256 checksum. If the catalog cannot be reached, Exile Tray Test keeps the plugins already installed.
 - Leaves the official checkers unmodified, so their own updates keep arriving.
 - Starts a managed checker if its game is open and the checker is not already running. A checker is left running when the game closes.
 - Updates poe.ninja when the app starts, and again from the tray with **Update from poe.ninja**. A scan uses the saved prices, and downloads again only when that copy is older than the refresh interval in Options. The default interval is 24 hours. If a download fails, the saved prices stay in use.
-- Checks GitHub Releases for a newer Exile Tray on startup and every 6 hours. **Check for updates** is in the tray menu.
-- Has one Exile Tray tray icon. Its menu includes the official checker actions that can be triggered without modifying those apps, Z Trade, **Update from poe.ninja**, **Check for updates**, **Options**, and **Quit**.
+- Checks GitHub Releases for a newer Exile Tray Test on startup and every 6 hours. **Check for updates** is in the tray menu.
+- Has one Exile Tray Test tray icon. Its menu includes the official checker actions that can be triggered without modifying those apps, Z Trade, **Update from poe.ninja**, **Check for updates**, **Options**, and **Quit**.
 - Options is split into General, Awakened PoE Trade, Exiled Exchange 2, Z Trade Expedition, Z Trade Altars (Beta), and Plugins. General holds the league for each game, the display currency, and the refresh interval. Each Z Trade plugin has its own hotkey. Expedition defaults to Ctrl+Shift+Q. Plugins may share one key; the screen router then sends the capture to the matching window. Automatic mode is on by default and can be turned off in each plugin tab. The hotkey still works.
 - In Path of Exile 2, one capture reads the Runeshape Combinations panel locally and draws prices from the saved poe.ninja cache. The recommended row gets a gold frame and a star. Uncharted Waters rumours get a short rank badge beside each line.
 - Loads extra plugins from the user plugins folder. See [PLUGINS.md](PLUGINS.md).
@@ -40,9 +40,9 @@ Z Trade Altars is a Beta plugin for the Ritual Favours window. It can be enabled
 
 Both Awakened PoE Trade and Exiled Exchange 2 use the same tray menu: Settings/League, Open in Browser, Open config folder, and Quit.
 
-Exile Tray can show the same Settings/League reminder, open the official config folder, and open the checker's local page when that checker is running. Restart and Quit ask that checker to quit through its local page, after backing up a valid `config.json`. If the checker stays open, Exile Tray stops only that checker's processes. After Quit, Exile Tray does not start that checker again until the game is next started or Restart is chosen.
+Exile Tray Test can show the same Settings/League reminder, open the official config folder, and open the checker's local page when that checker is running. Restart and Quit ask that checker to quit through its local page, after backing up a valid `config.json`. If the checker stays open, Exile Tray Test stops only that checker's processes. After Quit, Exile Tray Test does not start that checker again until the game is next started or Restart is chosen.
 
-Those official apps keep their own tray icons. Exile Tray cannot hide them without modifying the official apps.
+Those official apps keep their own tray icons. Exile Tray Test cannot hide them without modifying the official apps.
 
 ## What it does not do
 
@@ -66,6 +66,8 @@ npm start
 npm run dist:win
 ```
 
+`flavor.json` chooses the build flavor. This tree defaults to `test`, which builds Exile Tray Test. To build the stable flavor later, set `"flavor": "stable"` in `flavor.json` and run `npm run dist:win`. The stable flavor keeps appId `local.exiletray.helper`, the name Exile Tray, the existing user data folder, and the `ExileTray-` artifact names.
+
 Game detection, checker launching, the tray, and the hotkey need Windows. Tests for those decisions run anywhere. Screenshot-based Runeshape tests run only when local fixture images are present. Those images are not part of this repository.
 
 ## Release
@@ -74,7 +76,7 @@ Releases are published manually. Follow [docs/RELEASE.md](docs/RELEASE.md). The 
 
 ## Credits and licenses
 
-Exile Tray uses these third-party components:
+Exile Tray Test uses these third-party components:
 
 | Component | Use | License |
 | --- | --- | --- |
@@ -89,6 +91,6 @@ Exile Tray uses these third-party components:
 
 Tesseract and Leptonica license texts are in `resources/tesseract/`.
 
-Awakened PoE Trade and Exiled Exchange 2 are separate projects. Exile Tray starts the official installs and does not include their code.
+Awakened PoE Trade and Exiled Exchange 2 are separate projects. Exile Tray Test starts the official installs and does not include their code.
 
 This product isn't affiliated with or endorsed by Grinding Gear Games in any way.

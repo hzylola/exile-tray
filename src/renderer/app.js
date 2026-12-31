@@ -32,6 +32,17 @@ for (const button of document.querySelectorAll("nav button")) {
   button.addEventListener("click", () => showTab(button.dataset.tab));
 }
 
+function shownAppName() {
+  return (state && state.appName) || document.querySelector("h1")?.textContent || "Exile Tray";
+}
+
+function applyAppName() {
+  const name = shownAppName();
+  document.title = name;
+  const heading = document.querySelector("h1");
+  if (heading) heading.textContent = name;
+}
+
 function showTab(tab) {
   for (const other of document.querySelectorAll("nav button")) other.classList.toggle("active", other.dataset.tab === tab);
   for (const section of document.querySelectorAll(".tab")) section.classList.toggle("active", section.id === tab);
@@ -86,7 +97,7 @@ function renderStatus() {
   statusRenderKey = statusKey;
   const presence = state.decision.presence;
   const lines = [];
-  lines.push(`<div class="card"><strong>Exile Tray ${escapeHtml(state.version || "")}</strong><p class="muted">Installed version</p></div>`);
+  lines.push(`<div class="card"><strong>${escapeHtml(shownAppName())} ${escapeHtml(state.version || "")}</strong><p class="muted">Installed version</p></div>`);
   lines.push(`<div class="card"><strong>Games</strong><p>Path of Exile: ${presence.poe1 ? "running" : "not running"}</p><p>Path of Exile 2: ${presence.poe2 ? "running" : "not running"}</p>`);
   if (presence.clientProcessWithoutWindow) {
     lines.push(`<p class="muted">A Path of Exile program is open, but its window is not ready yet. The two games use the same program names, so this app waits for the window title.</p>`);
@@ -116,7 +127,7 @@ function renderStatus() {
   }
 
   if (state.notice) lines.push(`<div class="card">${escapeHtml(state.notice)}</div>`);
-  lines.push(`<div class="card muted">When a game closes, its checker is left open. That is safer than forcing it shut, and the checker can attach again when the game returns. The official checkers keep their own tray icons. Exile Tray cannot hide those icons without modifying the official apps.</div>`);
+  lines.push(`<div class="card muted">When a game closes, its checker is left open. That is safer than forcing it shut, and the checker can attach again when the game returns. The official checkers keep their own tray icons. ${escapeHtml(shownAppName())} cannot hide those icons without modifying the official apps.</div>`);
   root.innerHTML = lines.join("");
   root.querySelectorAll("[data-download]").forEach((button) => {
     button.addEventListener("click", async () => {
@@ -341,7 +352,6 @@ function readOptionsForm() {
     altarsHotkey: base.altarsHotkey || "Ctrl+Shift+R",
     debugHotkey: base.debugHotkey || "Alt+W",
     debugShot: checked("debug-shot", base.debugShot),
-    experimentalCapture: checked("experimental-capture", base.experimentalCapture),
     expeditionAutomatic: checked("runeshape-auto", base.runeshapeAutomatic) || checked("logbook-auto", base.logbookAutomatic),
     runeshapeAutomatic: checked("runeshape-auto", base.runeshapeAutomatic),
     logbookAutomatic: checked("logbook-auto", base.logbookAutomatic),
@@ -408,11 +418,6 @@ function renderOptions(force = false) {
   const settings = state?.settings;
   if (!settings) return;
   optionsView = nextOptionsView(optionsView, draftFromSettings(settings));
-  if (settings.experimentalCapture !== true) {
-    const experimental = document.getElementById("experimental-capture");
-    if (experimental) experimental.checked = false;
-    if (optionsView.draft) optionsView.draft = { ...optionsView.draft, experimentalCapture: false };
-  }
   if (!force && root.querySelector("#hotkey-card")) {
     if (!optionsView.dirty && !hotkeyRecording) {
       const draft = optionsView.draft || draftFromSettings(settings);
@@ -476,8 +481,6 @@ function optionsPaneHtml(draft) {
         <label for="contact">Contact name or email for poe.ninja</label>
         <input id="contact" type="text" value="${escapeAttr(draft.contact)}" />
         <label><input id="start-windows" type="checkbox" ${draft.startWithWindows ? "checked" : ""} /> Start with Windows</label>
-        <label class="switch"><input id="experimental-capture" type="checkbox" ${draft.experimentalCapture ? "checked" : ""} /> Experimental version</label>
-        <p class="muted">Experimental version is off by default. Leave it off to use the safe PrintWindow capture. Turn it on only to try the capture helper. If the helper fails, Exile Tray switches back to the safe version.</p>
         <label for="overlay-timeout">Seconds to keep reward prices on screen</label>
         <input id="overlay-timeout" type="text" value="${escapeAttr(draft.overlayTimeoutSeconds)}" />
         <strong>State shot / debugging</strong>
@@ -520,7 +523,7 @@ function optionsPaneHtml(draft) {
   }
   if (optionsPane === "plugins") {
     return `<div class="card"><strong>Plugins</strong>
-      <p class="muted">Each plugin can be turned off or removed without changing the others. Removing Awakened PoE Trade or Exiled Exchange 2 only stops Exile Tray from managing that official app. It does not uninstall it.</p>
+      <p class="muted">Each plugin can be turned off or removed without changing the others. Removing Awakened PoE Trade or Exiled Exchange 2 only stops ${escapeHtml(shownAppName())} from managing that official app. It does not uninstall it.</p>
       <div id="plugin-list"></div>
       <div class="row"><button id="open-plugins">Open plugins folder</button></div>
       <p class="muted">User plugins are loaded from ${escapeHtml(state.pluginsDir || "the plugins folder")}.</p>
@@ -758,8 +761,6 @@ function syncOptionsForm(draft) {
   setFieldValue("gamble-floor", draft.gambleFloorChaos);
   const start = document.getElementById("start-windows");
   if (start && document.activeElement !== start) start.checked = Boolean(draft.startWithWindows);
-  const experimental = document.getElementById("experimental-capture");
-  if (experimental && document.activeElement !== experimental) experimental.checked = draft.experimentalCapture === true;
   const recorder = document.getElementById("hotkey-recorder");
   if (recorder && !hotkeyRecording) recorder.textContent = draft.hotkey;
 }
@@ -919,7 +920,6 @@ async function saveOptions() {
     altarsHotkey: draft.altarsHotkey,
     debugHotkey: draft.debugHotkey,
     debugShot: draft.debugShot,
-    experimentalCapture: draft.experimentalCapture,
     expeditionAutomatic: draft.runeshapeAutomatic || draft.logbookAutomatic,
     runeshapeAutomatic: draft.runeshapeAutomatic,
     logbookAutomatic: draft.logbookAutomatic,
@@ -1032,12 +1032,14 @@ document.addEventListener("keydown", (event) => {
 
 api.getState().then((next) => {
   state = next;
+  applyAppName();
   render();
 });
 api.onState((next) => {
   const prices = next.prices ?? state?.prices ?? null;
   const priceRevision = next.priceRevision ?? state?.priceRevision ?? 0;
   state = { ...next, prices, priceRevision };
+  applyAppName();
   renderStatus();
   if (document.getElementById("prices").classList.contains("active")) renderPrices();
   if (document.getElementById("options").classList.contains("active")) renderOptions();

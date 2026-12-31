@@ -1,12 +1,13 @@
 import { GameId } from "../types.js";
 import { CHECKERS } from "../checkers.js";
+import { APP_NAME } from "../flavor.js";
 
 export type CheckerTrayActionId = "settings-league" | "open-browser" | "open-config" | "restart" | "quit";
 
 export interface CheckerTrayAction {
   id: CheckerTrayActionId;
   label: string;
-  /** True when Exile Tray can perform the same action without modifying the official app. */
+  /** True when the tray app can perform the same action without modifying the official app. */
   available: boolean;
   reason: string;
 }
@@ -25,13 +26,13 @@ export function checkerTrayActions(game: GameId): CheckerTrayAction[] {
       id: "settings-league",
       label: "Settings/League",
       available: true,
-      reason: `${name} itself only shows a reminder. Exile Tray shows the same reminder: open ${windowName}, press the checker overlay key, then click the cog.`,
+      reason: `${name} itself only shows a reminder. ${APP_NAME} shows the same reminder: open ${windowName}, press the checker overlay key, then click the cog.`,
     },
     {
       id: "open-browser",
       label: "Open in Browser",
       available: true,
-      reason: `${name} serves its page on a local port chosen at startup. Exile Tray finds that port from the running checker and opens it.`,
+      reason: `${name} serves its page on a local port chosen at startup. ${APP_NAME} finds that port from the running checker and opens it.`,
     },
     {
       id: "open-config",
@@ -43,13 +44,13 @@ export function checkerTrayActions(game: GameId): CheckerTrayAction[] {
       id: "restart",
       label: "Restart",
       available: true,
-      reason: `Quits ${name} through its local page, then starts it again the same way Exile Tray normally launches it.`,
+      reason: `Quits ${name} through its local page, then starts it again the same way ${APP_NAME} normally launches it.`,
     },
     {
       id: "quit",
       label: "Quit",
       available: true,
-      reason: `Quits ${name} through its local page. Exile Tray does not start it again until the game is next started or Restart is chosen.`,
+      reason: `Quits ${name} through its local page. ${APP_NAME} does not start it again until the game is next started or Restart is chosen.`,
     },
   ];
 }

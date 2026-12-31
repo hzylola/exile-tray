@@ -72,7 +72,7 @@ describe("overlay paint", () => {
     expect(overlay).toContain("focusable: false");
     expect(overlay).toContain("overlay ${event} session");
     expect(main).toContain("await overlay?.hideForCapture()");
-    expect(main).toContain("Exile Tray ${VERSION}");
+    expect(main).toContain("${APP_NAME} ${VERSION}");
     expect(renderer).toContain("requestAnimationFrame");
     expect(renderer).toContain("exileOverlay.painted");
     expect(preload).toContain("overlay:painted");

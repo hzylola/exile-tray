@@ -6,6 +6,8 @@ directories:
 files:
   - dist/**/*
   - package.json
+  - flavor.json
+  - flavors/stable.json
 asar: false
 publish:
   provider: github
@@ -13,6 +15,7 @@ publish:
   repo: exile-tray
   releaseType: release
 win:
+  executableName: Exile Tray
   target:
     - target: nsis
       arch: [x64]

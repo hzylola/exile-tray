@@ -5,6 +5,9 @@ import { decodeImage, Raster, Rect } from "../image.js";
 import { formatMatchedPrice, PriceEnd, ratesForLines } from "../matchPrice.js";
 import { OcrEngine } from "../ocr.js";
 import { NO_DATA_LABEL } from "../scan.js";
+import { favoursRegionCutOff } from "../../altarsRegion.js";
+import { favoursCues } from "../../windowCues.js";
+import { gridAgreesWithChrome, gridFromFavoursChrome } from "./favoursChrome.js";
 import { cellRect, FavoursGrid, locateFavoursGrid, occupancyMask } from "./grid.js";
 import { CachedIcon, loadIconCache } from "./icons.js";
 import { clearReferenceCache, disambiguateMatch, matchIcon, prepareIcons, referenceSimilarity } from "./match.js";
@@ -72,8 +75,11 @@ const MIN_MULTI_MARGIN = 0.06;
 export async function scanRitualImage(bytes: Buffer, options: RitualScanOptions): Promise<RitualScanResult> {
   const started = Date.now();
   const image = decodeImage(bytes);
-  const grid = usableGrid(image, options.grid) ?? locateFavoursGrid(image);
-  if (!grid) {
+  const saved = usableGrid(image, options.grid);
+  const chrome = gridFromFavoursChrome(image);
+  // A saved grid is reused only when it still sits on the Favours chrome.
+  const grid = saved && (!chrome || gridAgreesWithChrome(saved, chrome)) ? saved : locateFavoursGrid(image);
+  if (!grid || favoursRegionCutOff(image, grid)) {
     return emptyResult(image, started, "Ritual Favours window not found", 0);
   }
   clearReferenceCache();
@@ -517,5 +523,10 @@ function emptyResult(image: Raster, started: number, status: string, iconCount: 
 }
 
 export function ritualPanelPresent(bytes: Buffer): boolean {
-  return locateFavoursGrid(decodeImage(bytes)) != null;
+  const image = decodeImage(bytes);
+  const grid = locateFavoursGrid(image);
+  if (!grid || favoursRegionCutOff(image, grid)) return false;
+  // A full Favours window shows its close button. A saved crop can hide that cue
+  // because the crop is narrower than the search band, and the grid still locks.
+  return favoursCues(image).open || grid.x >= grid.cell * 0.35;
 }

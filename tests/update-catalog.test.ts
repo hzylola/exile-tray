@@ -12,6 +12,8 @@ import {
   parseLatestRelease,
   releasePageUrl,
   updateMode,
+  UPDATE_OWNER,
+  UPDATE_REPO,
 } from "../src/core/update/policy.js";
 import { zipDirectory } from "../scripts/zip-dir.mjs";
 import { PluginCatalogService } from "../src/main/pluginCatalog.js";
@@ -23,7 +25,7 @@ const expedition = {
   version: "0.4.0",
   description: "Runeshape prices",
   apiVersion: 1,
-  downloadUrl: "https://github.com/hzylola/exile-tray/releases/download/v0.4.0/z-trade-expedition-0.4.0.zip",
+  downloadUrl: `https://github.com/${UPDATE_OWNER}/${UPDATE_REPO}/releases/download/v0.4.0/z-trade-expedition-0.4.0.zip`,
   sha256: "a".repeat(64),
   size: 12,
 };
@@ -40,20 +42,20 @@ describe("app update policy", () => {
   it("compares release versions and reads a GitHub latest release", () => {
     expect(isNewerVersion("0.4.1", "0.4.0")).toBe(true);
     expect(isNewerVersion("v0.4.0", "0.4.0")).toBe(false);
-    expect(parseLatestRelease({ tag_name: "v0.4.0", html_url: "https://github.com/hzylola/exile-tray/releases/tag/v0.4.0" }).version).toBe("0.4.0");
-    expect(releasePageUrl()).toBe("https://github.com/hzylola/exile-tray/releases/latest");
+    expect(parseLatestRelease({ tag_name: "v0.4.0", html_url: `https://github.com/${UPDATE_OWNER}/${UPDATE_REPO}/releases/tag/v0.4.0` }).version).toBe("0.4.0");
+    expect(releasePageUrl()).toBe(`https://github.com/${UPDATE_OWNER}/${UPDATE_REPO}/releases/latest`);
   });
 });
 
 describe("plugin catalog", () => {
   it("reads the public catalog address and rejects a foreign download", () => {
-    expect(PLUGIN_CATALOG_URL).toBe("https://raw.githubusercontent.com/hzylola/exile-tray/main/catalog/plugins.json");
+    expect(PLUGIN_CATALOG_URL).toBe(`https://raw.githubusercontent.com/${UPDATE_OWNER}/${UPDATE_REPO}/main/catalog/plugins.json`);
     const catalog = parsePluginCatalog({ schemaVersion: 1, plugins: [expedition] });
     expect(catalog.plugins[0].id).toBe("z-trade-expedition");
     expect(() => parsePluginCatalog({
       schemaVersion: 1,
       plugins: [{ ...expedition, downloadUrl: "https://example.test/plugin.zip" }],
-    })).toThrow(/hzylola\/exile-tray/);
+    })).toThrow(new RegExp(`${UPDATE_OWNER}/${UPDATE_REPO}`));
   });
 
   it("asks for an update only when the catalog version is newer", () => {
@@ -99,7 +101,7 @@ describe("plugin catalog", () => {
       ...expedition,
       id: "z-trade-altars",
       name: "Z Trade: Altars",
-      downloadUrl: "https://github.com/hzylola/exile-tray/releases/download/v0.4.0/z-trade-altars-0.4.0.zip",
+      downloadUrl: `https://github.com/${UPDATE_OWNER}/${UPDATE_REPO}/releases/download/v0.4.0/z-trade-altars-0.4.0.zip`,
       sha256: sha256Buffer(bytes),
     };
     const pluginsDir = join(dir, "plugins");
@@ -152,7 +154,7 @@ describe("offline catalog", () => {
   it("reads the committed catalog and keeps official checker downloads separate", () => {
     const catalog = parsePluginCatalog(JSON.parse(readFileSync(join(__dirname, "../catalog/plugins.json"), "utf8")));
     expect(catalog.plugins.map((plugin) => plugin.id)).toEqual(["z-trade-expedition", "z-trade-altars"]);
-    expect(catalog.plugins.every((plugin) => plugin.downloadUrl.startsWith("https://github.com/hzylola/exile-tray/releases/download/"))).toBe(true);
+    expect(catalog.plugins.every((plugin) => plugin.downloadUrl.startsWith(`https://github.com/${UPDATE_OWNER}/${UPDATE_REPO}/releases/download/`))).toBe(true);
   });
 });
 

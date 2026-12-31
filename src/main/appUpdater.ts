@@ -9,6 +9,7 @@ import {
   updateMode,
   UPDATE_CHECK_HOURS,
 } from "../core/update/policy.js";
+import { APP_NAME } from "../core/flavor.js";
 
 export interface UpdateNotice {
   message: string;
@@ -31,18 +32,18 @@ export class AppUpdater {
       autoUpdater.autoDownload = true;
       autoUpdater.autoInstallOnAppQuit = true;
       autoUpdater.on("update-available", (info) => {
-        this.notify({ message: `Exile Tray ${info.version} is downloading.` });
+        this.notify({ message: `${APP_NAME} ${info.version} is downloading.` });
       });
       autoUpdater.on("update-not-available", () => {
         // Stay quiet unless the player asked.
       });
       autoUpdater.on("update-downloaded", (info) => {
-        this.notify({ message: `Exile Tray ${info.version} is ready to install.` });
+        this.notify({ message: `${APP_NAME} ${info.version} is ready to install.` });
         void dialog.showMessageBox({
           type: "info",
           title: "Update ready",
-          message: `Exile Tray ${info.version} has been downloaded.`,
-          detail: "Restart Exile Tray to install it. The official price checkers are not changed.",
+          message: `${APP_NAME} ${info.version} has been downloaded.`,
+          detail: `Restart ${APP_NAME} to install it. The official price checkers are not changed.`,
           buttons: ["Restart now", "Later"],
           defaultId: 0,
           cancelId: 1,
@@ -78,7 +79,7 @@ export class AppUpdater {
         const result = await autoUpdater.checkForUpdates();
         if (manual && !result?.updateInfo) this.notify({ message: "No update information was returned." });
         if (manual && result?.updateInfo && !isNewerVersion(result.updateInfo.version, app.getVersion())) {
-          this.notify({ message: "Exile Tray is up to date." });
+          this.notify({ message: `${APP_NAME} is up to date.` });
         }
         return;
       }
@@ -101,17 +102,17 @@ export class AppUpdater {
     if (!response.ok) throw new Error(`GitHub returned HTTP ${response.status}.`);
     const release = parseLatestRelease(await response.json());
     if (!isNewerVersion(release.version, app.getVersion())) {
-      if (manual) this.notify({ message: "Exile Tray is up to date." });
+      if (manual) this.notify({ message: `${APP_NAME} is up to date.` });
       return;
     }
     this.notify({
-      message: `Exile Tray ${release.version} is available. The portable build does not replace itself.`,
+      message: `${APP_NAME} ${release.version} is available. The portable build does not replace itself.`,
       releaseUrl: release.htmlUrl,
     });
     const choice = await dialog.showMessageBox({
       type: "info",
       title: "Update available",
-      message: `Exile Tray ${release.version} is available.`,
+      message: `${APP_NAME} ${release.version} is available.`,
       detail: "This portable copy cannot update itself. Open the GitHub release to download the new file.",
       buttons: ["Open release", "Later"],
       defaultId: 0,

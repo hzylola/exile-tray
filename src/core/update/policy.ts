@@ -1,5 +1,7 @@
-export const UPDATE_OWNER = "hzylola";
-export const UPDATE_REPO = "exile-tray";
+import { FLAVOR } from "../flavor.js";
+
+export const UPDATE_OWNER = FLAVOR.owner;
+export const UPDATE_REPO = FLAVOR.repo;
 export const UPDATE_CHECK_HOURS = 6;
 
 export function releasePageUrl(tag?: string): string {

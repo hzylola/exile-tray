@@ -1,4 +1,5 @@
 import { StallRecord } from "./eventLoopLag.js";
+import { APP_NAME } from "./flavor.js";
 
 export interface ShotBadge {
   anchor: { x: number; y: number };
@@ -35,7 +36,7 @@ export interface CheckedFrame {
   imageHeight: number;
 }
 
-const LIMIT = 5;
+const LIMIT = 1;
 
 /** Last triggered scans, kept in memory until the state-shot key is pressed. */
 export class StateShotBuffer {
@@ -79,18 +80,39 @@ export class StateShotBuffer {
 
 export function formatStateShotError(version: string, message: string): string {
   return [
-    `Exile Tray ${version}`,
+    `${APP_NAME} ${version}`,
     "State shot failed.",
     `error: ${message}`,
   ].join("\n") + "\n";
 }
 
-export function formatTriggeredScan(scan: TriggeredScan, index: number, version: string, fallback: boolean): string {
+export function formatCurrentShot(version: string, shot: {
+  at: string;
+  width: number;
+  height: number;
+  route: string;
+  decision: string;
+  reason: string;
+}): string {
   return [
-    `Exile Tray ${version}`,
-    `shot: ${index + 1}`,
+    `${APP_NAME} ${version}`,
+    "shot: current",
+    `time: ${shot.at}`,
+    "capture: fresh full-resolution capture at the key press",
+    `size: ${shot.width}x${shot.height}`,
+    `route: ${shot.route}`,
+    `decision: ${shot.decision}`,
+    `reason: ${shot.reason}`,
+  ].join("\n") + "\n";
+}
+
+export function formatLastScan(scan: TriggeredScan, version: string): string {
+  return [
+    `${APP_NAME} ${version}`,
+    "shot: last-scan",
     `time: ${scan.at}`,
-    fallback ? "capture: buffer was empty, a fresh capture was used" : "capture: frame already used by the triggered scan",
+    "capture: frame already used by the most recent scan",
+    `size: ${scan.imageWidth}x${scan.imageHeight}`,
     `route: ${scan.route}`,
     `reason: ${scan.reason}`,
     `trigger: ${scan.trigger ?? scan.route}`,
@@ -105,4 +127,10 @@ export function formatTriggeredScan(scan: TriggeredScan, index: number, version:
     "stalls:",
     ...(scan.stalls.length ? scan.stalls.map((stall) => `${stall.at} ${stall.durationMs}ms ${stall.activity}`) : ["none"]),
   ].join("\n") + "\n";
+}
+
+export function formatTriggeredScan(scan: TriggeredScan, index: number, version: string, fallback: boolean): string {
+  void index;
+  void fallback;
+  return formatLastScan(scan, version);
 }
