@@ -150,10 +150,35 @@ function squareGold(image: Raster, x0: number, x1: number, y0: number, y1: numbe
 function tributeSquares(image: Raster, banner: Banner, cell: number): boolean {
   const y0 = banner.y + cell * 0.15;
   const y1 = banner.y + cell * 1.7;
-  const left = squareGold(image, banner.mid - cell * 5.2, banner.mid - cell * 3.2, y0, y1);
-  const right = squareGold(image, banner.mid + cell * 3.2, banner.mid + cell * 5.2, y0, y1);
   const need = Math.max(8, Math.round(cell * 0.35));
-  return left >= need && right >= need;
+  // A spent reroll or a locked defer turns the square gray. Gold is enough when
+  // the button is live; a gray face is enough when the gold has gone.
+  const left = squarePresent(image, banner.mid - cell * 5.2, banner.mid - cell * 3.2, y0, y1, need, cell);
+  const right = squarePresent(image, banner.mid + cell * 3.2, banner.mid + cell * 5.2, y0, y1, need, cell);
+  return left && right;
+}
+
+function squarePresent(image: Raster, x0: number, x1: number, y0: number, y1: number, need: number, cell: number): boolean {
+  if (squareGold(image, x0, x1, y0, y1) >= need) return true;
+  return squareGray(image, x0, x1, y0, y1) >= Math.max(80, Math.round(cell * 1.6));
+}
+
+function squareGray(image: Raster, x0: number, x1: number, y0: number, y1: number): number {
+  let grays = 0;
+  const left = Math.max(0, Math.round(x0));
+  const right = Math.min(image.width - 1, Math.round(x1));
+  const top = Math.max(0, Math.round(y0));
+  const bottom = Math.min(image.height - 1, Math.round(y1));
+  for (let y = top; y <= bottom; y++) {
+    for (let x = left; x <= right; x++) {
+      const p = pixel(image, x, y);
+      const max = Math.max(p.r, p.g, p.b);
+      const min = Math.min(p.r, p.g, p.b);
+      const lum = (p.r + p.g + p.b) / 3;
+      if (max - min < 28 && lum >= 55 && lum <= 210) grays += 1;
+    }
+  }
+  return grays;
 }
 
 function darkBandBelow(image: Raster, grid: ChromeGrid): boolean {

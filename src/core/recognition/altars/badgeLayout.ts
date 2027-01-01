@@ -9,6 +9,7 @@ export interface RitualBadgeLayoutInput {
   trend?: string | null;
   low?: { text: string } | null;
   high?: { text: string } | null;
+  lookalikeUncertain?: boolean;
 }
 
 export interface PlacedRitualBadge {
@@ -32,7 +33,8 @@ export function estimateRitualBadgeWidth(badge: RitualBadgeLayoutInput): number 
   const glyphs = Math.max(1, text.length);
   const padding = size * 0.54 * 2 + 2;
   const trend = badge.trend ? size * 1.3 : 0;
-  return Math.ceil(glyphs * size * 0.62 + padding + trend);
+  const chip = badge.lookalikeUncertain ? size * 1.5 : 0;
+  return Math.ceil(glyphs * size * 0.62 + padding + trend + chip);
 }
 
 export function ritualBadgeHeight(sizePx: number): number {

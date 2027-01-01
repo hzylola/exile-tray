@@ -414,12 +414,20 @@ function tributeSquares(image: Raster, mark: Mark): boolean {
   const x0 = Math.max(0, mark.x - Math.round(image.width * 0.16));
   const x1 = Math.max(x0 + 1, mark.x - Math.round(image.width * 0.02));
   let edges = 0;
+  let gray = 0;
   for (let y = y0; y < y1; y++) {
     for (let x = x0; x < x1; x++) {
-      if (gold(pixel(image, x, y))) edges += 1;
+      const p = pixel(image, x, y);
+      if (gold(p)) edges += 1;
+      const max = Math.max(p.r, p.g, p.b);
+      const min = Math.min(p.r, p.g, p.b);
+      const lum = (p.r + p.g + p.b) / 3;
+      if (max - min < 28 && lum >= 55 && lum <= 210) gray += 1;
     }
   }
-  return edges >= Math.max(10, Math.round(image.width * 0.02));
+  const need = Math.max(10, Math.round(image.width * 0.02));
+  // Zero rerolls paints the left square gray. Count that face as well as gold.
+  return edges >= need || gray >= Math.max(80, need * 4);
 }
 
 function favoursOnView(image: Raster): CueHit {

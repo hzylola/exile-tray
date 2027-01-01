@@ -1,7 +1,9 @@
 import { BrowserWindow, ipcMain, screen } from "electron";
 import { join } from "node:path";
+import { AltarsHoverTarget, captureBoxToOverlay, cursorToOverlay, hitAltarsBadge } from "../core/altarsHover.js";
 import { OverlayPaintGate } from "../core/overlayPaint.js";
 import { badgeFraction } from "../core/overlayPlace.js";
+import { estimateRitualBadgeWidth, ritualBadgeHeight } from "../core/recognition/altars/badgeLayout.js";
 import { ScanResult } from "../core/recognition/scan.js";
 import { logEvent } from "./appLog.js";
 
@@ -28,6 +30,7 @@ type OverlayBadge = {
   fitWidth?: number | null;
   recommended?: boolean;
   rumour?: boolean;
+  lookalikeUncertain?: boolean;
 };
 
 export class PriceOverlay {
@@ -46,6 +49,10 @@ export class PriceOverlay {
   private hintText: string | null = null;
   private noticeText: string | null = null;
   private badgeContent = false;
+  private hoverTargets: AltarsHoverTarget[] = [];
+  private fadedBadge: number | null = null;
+  private hoverWindow: CaptureRect | null = null;
+  private hoverDpi = 1;
   lastDrawBlockMs = 0;
   private sessionSource: () => number | null = () => null;
   private readonly paint = new OverlayPaintGate();
@@ -77,6 +84,7 @@ export class PriceOverlay {
     const wasVisible = this.shown;
     this.shown = false;
     this.badgeContent = false;
+    this.clearAltarsHover();
     this.hintText = null;
     this.noticeText = null;
     this.paint.cancel();
@@ -103,6 +111,7 @@ export class PriceOverlay {
 
   showScanning(capture?: CaptureRect | null): void {
     const window = this.ensureWindow();
+    this.clearAltarsHover();
     this.placeOverlay(window, capture ?? null);
     this.present(window, {
       scanning: true,
@@ -123,6 +132,7 @@ export class PriceOverlay {
     badges: OverlayBadge[],
   ): void {
     const window = this.ensureWindow();
+    this.clearAltarsHover();
     const placed = this.placeOverlay(window, capture);
     const host = this.gameWindow ?? placed;
     this.present(window, {
@@ -168,9 +178,62 @@ export class PriceOverlay {
         fitWidth: "fitWidth" in badge ? (badge as { fitWidth?: number | null }).fitWidth ?? null : null,
         recommended: "recommended" in badge ? Boolean((badge as { recommended?: boolean }).recommended) : false,
         rumour: "rumour" in badge ? Boolean((badge as { rumour?: boolean }).rumour) : false,
+        lookalikeUncertain: "lookalikeUncertain" in badge ? Boolean((badge as { lookalikeUncertain?: boolean }).lookalikeUncertain) : false,
       })),
       timeoutSeconds,
     );
+    this.rememberAltarsHover(capture, scan);
+  }
+
+  /** Cursor poll asks which Altars badge to fade. Opacity changes in place. */
+  noteAltarsCursor(screenX: number, screenY: number): void {
+    if (!this.hoverTargets.length || !this.hoverWindow || !this.window || this.window.isDestroyed()) return;
+    const point = cursorToOverlay({ x: screenX, y: screenY }, this.hoverWindow, this.hoverDpi);
+    const hit = hitAltarsBadge(point, this.hoverTargets);
+    // Resend while the cursor stays put so a fade that arrived before paint is restored.
+    if (hit === this.fadedBadge && hit == null) return;
+    this.fadedBadge = hit;
+    this.window.webContents.send("overlay:fade", { index: hit });
+  }
+
+  altarsHoverActive(): boolean {
+    return this.hoverTargets.length > 0 && this.shown;
+  }
+
+  private clearAltarsHover(): void {
+    this.hoverTargets = [];
+    this.fadedBadge = null;
+    this.hoverWindow = null;
+  }
+
+  private rememberAltarsHover(capture: CaptureRect, scan: ScanResult): void {
+    this.clearAltarsHover();
+    const ritual = scan as ScanResult & { items?: unknown[]; badges?: Array<{ box?: { x: number; y: number; width: number; height: number }; anchor?: { x: number; y: number }; priceText?: string; sizePx?: number; placement?: string | null; lookalikeUncertain?: boolean }> };
+    const ritualBadges = ritual.badges;
+    if (!Array.isArray(ritual.items) || !ritual.badges?.length || !this.gameWindow) return;
+    const dipWidth = this.placed?.width ?? this.gameWindow.width;
+    this.hoverDpi = dipWidth > 0 ? this.gameWindow.width / dipWidth : 1;
+    this.hoverWindow = this.gameWindow;
+    this.hoverTargets = (ritualBadges ?? []).flatMap((badge, index) => {
+      if (!badge.box) return [];
+      const footprint = captureBoxToOverlay(badge.box, capture, this.gameWindow!, this.hoverDpi);
+      const anchor = badge.anchor ?? { x: badge.box.x + badge.box.width / 2, y: badge.box.y + badge.box.height };
+      const width = estimateRitualBadgeWidth({
+        priceText: badge.priceText ?? "?",
+        sizePx: badge.sizePx ?? 13,
+        box: badge.box,
+        anchor,
+        lookalikeUncertain: Boolean((badge as { lookalikeUncertain?: boolean }).lookalikeUncertain),
+      });
+      const height = ritualBadgeHeight(badge.sizePx ?? 13);
+      const badgeBox = captureBoxToOverlay(
+        { x: anchor.x - width / 2, y: anchor.y - height, width, height },
+        capture,
+        this.gameWindow!,
+        this.hoverDpi,
+      );
+      return [{ index, footprint, badge: badgeBox }];
+    });
   }
 
   showBadges(
@@ -183,6 +246,7 @@ export class PriceOverlay {
     timeoutSeconds: number,
   ): void {
     const window = this.ensureWindow();
+    this.clearAltarsHover();
     const placed = this.placeOverlay(window, capture);
     const host = this.gameWindow ?? placed;
     this.present(window, {

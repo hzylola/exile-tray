@@ -20,6 +20,7 @@ html, body {
   display: inline-flex;
   align-items: center;
   transform: translateY(-50%);
+  transition: opacity 80ms linear;
 }
 .badge, .pill, .gamble {
   position: absolute;
@@ -138,6 +139,24 @@ html, body {
   border-color: #8a7354;
   min-width: 1.6em;
   text-align: center;
+}
+.anchor .badge.uncertain-c {
+  outline: 2px solid #ff3df2;
+  box-shadow: 0 0 6px #ff3df2, 0 0 10px rgba(255, 61, 242, 0.9);
+  padding: 0.12em 0.42em 0.12em 0.28em;
+}
+.uncertain-chip-c {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 1.05em;
+  margin-right: 0.28em;
+  padding: 0 0.18em;
+  border-radius: 4px;
+  background: #ff3df2;
+  color: #1a0018;
+  font-weight: 700;
+  line-height: 1.15;
 }
 .pill {
   left: 50%;

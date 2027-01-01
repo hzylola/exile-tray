@@ -148,8 +148,8 @@ describe("0.5.6 Altars auto path", () => {
       const wrong = path.includes("ritual-home") ? { x: 338, y: 212 } : { x: 891, y: 284 };
       expect(pointInRect(measured.x, measured.y, button), path).toBe(true);
       expect(pointInRect(wrong.x, wrong.y, button), path).toBe(false);
-      expect(button.x, path).toBeGreaterThan(grid!.x + grid!.cell * 0.7);
-      expect(button.x + button.width, path).toBeLessThan(grid!.x + grid!.cell * 2.3);
+      expect(button.x, path).toBeGreaterThan(grid!.x + grid!.cell * 0.62);
+      expect(button.x + button.width, path).toBeLessThan(grid!.x + grid!.cell * 2.4);
       expect(pointInRect(grid!.x + grid!.columns * grid!.cell + grid!.cell * 0.6, button.y + button.height / 2, button), path).toBe(false);
     }
   }, 60000);

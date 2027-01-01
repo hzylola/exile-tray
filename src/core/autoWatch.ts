@@ -196,16 +196,19 @@ export function noteAltarsPress(
   sample: ClickSample,
   grid: FavoursGrid | null,
   windowOrigin: { x: number; y: number },
+  scanning = false,
 ): { state: AutoWatchState; reroll: boolean } {
   const leftPressed = sample.leftPressed === true;
   const pressed = (leftPressed && !state.leftDown) || (sample.left && !state.leftDown);
   // A quick click can report leftPressed on one poll and left on the next. Hold the edge until the button is up.
   const next = { ...state, leftDown: sample.left || leftPressed };
-  if (!pressed || !sample.focused || !grid || state.showing !== "altars") return { state: next, reroll: false };
-  if (sample.now < state.openedAt) return { state: next, reroll: false };
+  if (!pressed || !sample.focused || !grid) return { state: next, reroll: false };
+  if (state.showing !== "altars" && !scanning) return { state: next, reroll: false };
+  if (!scanning && sample.now < state.openedAt) return { state: next, reroll: false };
   const button = rerollButtonRect(grid);
   if (!pointInRect(sample.x - windowOrigin.x, sample.y - windowOrigin.y, button)) return { state: next, reroll: false };
-  if (state.rerollBusy) return { state: { ...next, rerollQueued: true }, reroll: false };
+  // A press during the current scan, or during a reroll rescan, runs once the scan finishes.
+  if (state.rerollBusy || scanning) return { state: { ...next, rerollQueued: true }, reroll: false };
   return { state: { ...next, rerollBusy: true }, reroll: true };
 }
 

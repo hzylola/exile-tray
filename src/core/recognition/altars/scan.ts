@@ -10,10 +10,12 @@ import { favoursCues } from "../../windowCues.js";
 import { gridAgreesWithChrome, gridFromFavoursChrome } from "./favoursChrome.js";
 import { cellRect, FavoursGrid, locateFavoursGrid, occupancyMask } from "./grid.js";
 import { CachedIcon, loadIconCache } from "./icons.js";
-import { clearReferenceCache, disambiguateMatch, matchIcon, prepareIcons, referenceSimilarity } from "./match.js";
+import { clearReferenceCache, disambiguateMatch, iconsLookAlike, matchIcon, prepareIcons, referenceSimilarity } from "./match.js";
 import { selectRegions } from "./partition.js";
 import { ritualPriceLines } from "./pricing.js";
 import { categoryIsStackable, readStackCount } from "./stack.js";
+
+export type LookalikeDecision = "certain" | "uncertain-cheaper" | "rejected nudge";
 
 export interface RitualItem {
   column: number;
@@ -28,6 +30,12 @@ export interface RitualItem {
   deferred: boolean;
   priceText: string;
   box: Rect;
+  lookalikeUncertain: boolean;
+  nudged: boolean;
+  rejectedNudge: boolean;
+  runnerUp: string | null;
+  runnerUpScore: number | null;
+  suspicious: boolean;
 }
 
 export interface RitualBadge {
@@ -44,6 +52,7 @@ export interface RitualBadge {
   box: Rect;
   anchor: { x: number; y: number };
   placement: "bottom";
+  lookalikeUncertain: boolean;
 }
 
 export interface RitualScanResult {
@@ -110,7 +119,7 @@ export async function scanRitualImage(bytes: Buffer, options: RitualScanOptions)
   const used = occupied.map((row) => row.map(() => false));
 
   for (const index of chosen) {
-    const proposal = refineProposal(image, grid, nudgeProposal(image, grid, proposals[index], icons), icons);
+    const proposal = settleLookalikes(refineProposal(image, grid, nudgeProposal(image, grid, proposals[index], icons), icons));
     mark(used, proposal);
     const item = await priceProposal(image, grid, proposal, icons, options, currency, rates);
     items.push(item.item);
@@ -134,6 +143,12 @@ export async function scanRitualImage(bytes: Buffer, options: RitualScanOptions)
         deferred: false,
         priceText: "?",
         box,
+        lookalikeUncertain: false,
+        nudged: false,
+        rejectedNudge: false,
+        runnerUp: null,
+        runnerUpScore: null,
+        suspicious: true,
       };
       items.push(item);
       badges.push(unsureBadge(item, grid, image));
@@ -176,6 +191,10 @@ interface Proposal {
   second: CachedIcon | null;
   deferred: boolean;
   close: CachedIcon[];
+  lookalikeUncertain: boolean;
+  nudged: boolean;
+  rejectedNudge: boolean;
+  secondScore: number | null;
 }
 
 function proposeItems(image: Raster, grid: FavoursGrid, occupied: boolean[][], icons: CachedIcon[]): Proposal[] {
@@ -188,7 +207,7 @@ function proposeItems(image: Raster, grid: FavoursGrid, occupied: boolean[][], i
         if (column + size.width > grid.columns || row + size.height > grid.rows) continue;
         if (!rectangleOccupied(occupied, column, row, size.width, size.height)) continue;
         const box = cellRect(grid, column, row, size.width, size.height);
-        let matched = matchIcon(image, box, icons, size.width, size.height);
+        let matched: NudgeMatch = { ...matchIcon(image, box, icons, size.width, size.height), nudged: false, rejectedNudge: false };
         const multi = size.width * size.height > 1;
         if (!multi && matched.best && matched.best.score < 0.5) {
           matched = matchWithNudge(image, box, icons, size.width, size.height, matched);
@@ -199,7 +218,8 @@ function proposeItems(image: Raster, grid: FavoursGrid, occupied: boolean[][], i
         // plausible multi-cell match, so each half cannot outscore the real item.
         if (multi && matched.best.score >= 0.38 && matched.best.score < 0.56 && margin >= 0.12) {
           const nudged = matchWithNudge(image, box, icons, size.width, size.height, matched);
-          if (nudged.best && nudged.best.score > matched.best.score) {
+          matched = { ...matched, rejectedNudge: matched.rejectedNudge || nudged.rejectedNudge };
+          if (nudged.best && matched.best && nudged.best.score > matched.best.score) {
             matched = nudged;
             margin = nudged.best.score - (nudged.second?.score ?? 0);
           }
@@ -222,6 +242,10 @@ function proposeItems(image: Raster, grid: FavoursGrid, occupied: boolean[][], i
           second: matched.second?.icon ?? null,
           deferred: matched.appearance.gray,
           close,
+          lookalikeUncertain: false,
+          nudged: matched.nudged,
+          rejectedNudge: matched.rejectedNudge,
+          secondScore: matched.second?.score ?? null,
         });
       }
     }
@@ -233,7 +257,9 @@ function nudgeProposal(image: Raster, grid: FavoursGrid, proposal: Proposal, ico
   if (proposal.score >= 0.5) return proposal;
   const box = cellRect(grid, proposal.column, proposal.row, proposal.width, proposal.height);
   const matched = matchWithNudge(image, box, icons, proposal.width, proposal.height);
-  if (!matched.best || matched.best.score <= proposal.score) return proposal;
+  if (!matched.best || matched.best.score <= proposal.score) {
+    return { ...proposal, rejectedNudge: proposal.rejectedNudge || matched.rejectedNudge };
+  }
   const margin = matched.best.score - (matched.second?.score ?? 0);
   return {
     ...proposal,
@@ -243,7 +269,15 @@ function nudgeProposal(image: Raster, grid: FavoursGrid, proposal: Proposal, ico
     second: matched.second?.icon ?? null,
     deferred: matched.appearance.gray,
     close: closeIcons(matched.ranked, matched.appearance.gray),
+    nudged: proposal.nudged || matched.nudged,
+    rejectedNudge: proposal.rejectedNudge || matched.rejectedNudge,
+    secondScore: matched.second?.score ?? null,
   };
+}
+
+interface NudgeMatch extends ReturnType<typeof matchIcon> {
+  nudged: boolean;
+  rejectedNudge: boolean;
 }
 
 function matchWithNudge(
@@ -253,14 +287,30 @@ function matchWithNudge(
   slotWidth: number,
   slotHeight: number,
   seed?: ReturnType<typeof matchIcon>,
-): ReturnType<typeof matchIcon> {
-  let best = seed ?? matchIcon(image, box, icons, slotWidth, slotHeight);
+): NudgeMatch {
+  let best: NudgeMatch = {
+    ...(seed ?? matchIcon(image, box, icons, slotWidth, slotHeight)),
+    nudged: Boolean(seed && "nudged" in seed && (seed as NudgeMatch).nudged),
+    rejectedNudge: Boolean(seed && "rejectedNudge" in seed && (seed as NudgeMatch).rejectedNudge),
+  };
   if (!best.best || best.best.score >= 0.56) return best;
   for (let dy = -3; dy <= 3; dy++) {
     for (let dx = -3; dx <= 3; dx++) {
       if (dx === 0 && dy === 0) continue;
       const shifted = matchIcon(image, { ...box, x: box.x + dx, y: box.y + dy }, icons, slotWidth, slotHeight);
-      if (shifted.best && (!best.best || shifted.best.score > best.best.score + 0.01)) best = shifted;
+      if (!shifted.best || (best.best && shifted.best.score <= best.best.score + 0.01)) continue;
+      // A one-pixel shift can crop a yellow omen so its purple twin scores higher.
+      // Keep the unshifted name when that name is already a plausible look-alike.
+      if (
+        best.best
+        && best.best.score >= 0.36
+        && iconsLookAlike(best.best.icon, shifted.best.icon)
+        && iconWorth(shifted.best.icon) > iconWorth(best.best.icon)
+      ) {
+        best = { ...best, rejectedNudge: true };
+        continue;
+      }
+      best = { ...shifted, nudged: true, rejectedNudge: best.rejectedNudge };
     }
   }
   return best;
@@ -281,8 +331,13 @@ function refineProposal(image: Raster, grid: FavoursGrid, proposal: Proposal, ic
         second: nudged.second?.icon ?? null,
         deferred: nudged.appearance.gray,
         close: closeIcons(nudged.ranked, nudged.appearance.gray),
+        nudged: proposal.nudged || nudged.nudged,
+        rejectedNudge: proposal.rejectedNudge || nudged.rejectedNudge,
+        secondScore: nudged.second?.score ?? null,
       };
       if (proposal.score >= 0.5) return proposal;
+    } else if (nudged.rejectedNudge) {
+      proposal = { ...proposal, rejectedNudge: true };
     }
   }
   const matched = disambiguateMatch(
@@ -310,6 +365,7 @@ function refineProposal(image: Raster, grid: FavoursGrid, proposal: Proposal, ic
     best: matched.best.icon,
     second: matched.second?.icon ?? null,
     close: closeIcons(matched.ranked, proposal.deferred),
+    secondScore: matched.second?.score ?? null,
   };
 }
 
@@ -323,9 +379,11 @@ async function priceProposal(
   rates: ReturnType<typeof ratesForLines>,
 ): Promise<{ item: RitualItem; badge: RitualBadge }> {
   const box = cellRect(grid, proposal.column, proposal.row, proposal.width, proposal.height);
-  const uncertain = proposal.score < 0.32
+  const uncertain = !proposal.lookalikeUncertain && (
+    proposal.score < 0.32
     || (proposal.score < 0.42 && proposal.margin < 0.08)
-    || (proposal.margin < 0.03 && proposal.close.length < 2 && proposal.score < 0.55);
+    || (proposal.margin < 0.03 && proposal.close.length < 2 && proposal.score < 0.55)
+  );
   let quantity = 1;
   if (!uncertain && proposal.width === 1 && proposal.height === 1 && categoryIsStackable(proposal.best.lines[0]?.category ?? "")) {
     quantity = await readStackCount(image, box, options.ocr ?? null);
@@ -347,6 +405,12 @@ async function priceProposal(
     deferred: proposal.deferred,
     priceText: "?",
     box,
+    lookalikeUncertain: false,
+    nudged: proposal.nudged,
+    rejectedNudge: proposal.rejectedNudge,
+    runnerUp: iconLabel(proposal.second),
+    runnerUpScore: proposal.secondScore,
+    suspicious: uncertain,
   };
   if (uncertain) {
     return { item, badge: unsureBadge(item, grid, image) };
@@ -374,6 +438,10 @@ async function priceProposal(
     return { item, badge: unsureBadge(item, grid, image) };
   }
   item.priceText = formatted.text;
+  if (proposal.lookalikeUncertain) {
+    item.uncertain = true;
+    item.lookalikeUncertain = true;
+  }
   const single = !range;
   const chaos = single && priced[0].chaosValue != null ? priced[0].chaosValue * quantity : null;
   const divine = single && priced[0].divineValue != null ? priced[0].divineValue * quantity : null;
@@ -381,7 +449,7 @@ async function priceProposal(
     item,
     badge: makeBadge(
       item,
-      formatted.text,
+      item.priceText,
       formatted.tier,
       formatted.low,
       formatted.high,
@@ -391,6 +459,74 @@ async function priceProposal(
       image,
     ),
   };
+}
+
+/** When look-alike names are too close, keep the cheaper price and mark it uncertain. */
+function settleLookalikes(proposal: Proposal): Proposal {
+  const rivals = [proposal.best, proposal.second, ...proposal.close].filter((icon): icon is CachedIcon => Boolean(icon));
+  const family = rivals.filter((icon) => icon === proposal.best || iconsLookAlike(proposal.best, icon));
+  if (family.length < 2) return { ...proposal, lookalikeUncertain: false };
+  let cheaper = proposal.best;
+  for (const icon of family) {
+    if (iconWorth(icon) + 1e-9 < iconWorth(cheaper)) cheaper = icon;
+  }
+  const expensiveClose = family.some((icon) => iconWorth(icon) > iconWorth(cheaper) + 1e-9);
+  if (!expensiveClose) return { ...proposal, lookalikeUncertain: false };
+  const expensiveLead = iconWorth(proposal.best) > iconWorth(cheaper) + 1e-9;
+  // A clear win stays certain. A close call shows the cheaper price with a mark.
+  if (!expensiveLead && proposal.margin >= 0.04) return { ...proposal, lookalikeUncertain: false };
+  if (expensiveLead && proposal.margin >= 0.08) return { ...proposal, lookalikeUncertain: false };
+  return {
+    ...proposal,
+    best: cheaper,
+    second: expensiveLead ? proposal.best : proposal.second,
+    secondScore: expensiveLead ? proposal.score : proposal.secondScore,
+    lookalikeUncertain: true,
+    close: [cheaper],
+  };
+}
+
+function iconLabel(icon: CachedIcon | null): string | null {
+  return icon?.lines[0]?.name ?? null;
+}
+
+export function lookalikeDecision(item: Pick<RitualItem, "lookalikeUncertain" | "rejectedNudge">): LookalikeDecision {
+  if (item.lookalikeUncertain) return "uncertain-cheaper";
+  if (item.rejectedNudge) return "rejected nudge";
+  return "certain";
+}
+
+/** One debug line per detected Altars cell. Callers write these only while debugging is on. */
+export function formatAltarsDebugLines(items: RitualItem[]): string[] {
+  return items.map((item) => {
+    const runnerScore = item.runnerUpScore == null ? "none" : item.runnerUpScore.toFixed(3);
+    const suspicious = item.suspicious ? " suspicious yes" : "";
+    return [
+      `altars ${item.column},${item.row}`,
+      `${item.width}x${item.height}`,
+      item.name ?? "none",
+      `score ${item.score.toFixed(3)}`,
+      `margin ${item.margin.toFixed(3)}`,
+      `deferred ${item.deferred ? "yes" : "no"}`,
+      `nudge ${item.nudged ? "yes" : "no"}`,
+      `runner-up ${item.runnerUp ?? "none"} ${runnerScore}`,
+      `lookalike ${lookalikeDecision(item)}`,
+      `price ${item.priceText}${suspicious}`,
+    ].join(" ");
+  });
+}
+
+export function altarsDebugEnabled(debugShot: boolean, recording: boolean): boolean {
+  return debugShot || recording;
+}
+
+function iconWorth(icon: CachedIcon): number {
+  const line = icon.lines.find((entry) => entry.divineValue != null || entry.primaryValue != null || entry.chaosValue != null) ?? icon.lines[0];
+  if (!line) return Number.POSITIVE_INFINITY;
+  if (line.divineValue != null) return line.divineValue;
+  if (line.primaryValue != null) return line.primaryValue;
+  if (line.chaosValue != null) return line.chaosValue;
+  return Number.POSITIVE_INFINITY;
 }
 
 function closeIcons(
@@ -446,6 +582,7 @@ function makeBadge(
       y: item.box.y + item.box.height - 1,
     },
     placement: "bottom",
+    lookalikeUncertain: item.lookalikeUncertain,
   };
 }
 

@@ -38,6 +38,7 @@ export async function renderRitualPreview(bytes: Buffer, scan: RitualScanResult,
     sizePx: badge.sizePx,
     label: badge.label,
     placement: badge.placement,
+    lookalikeUncertain: badge.lookalikeUncertain,
   }));
   writeFileSync(join(workDir, "preview.html"), previewHtml(shot.width, shot.height, scan, badges));
   const out = join(workDir, "preview.png");
@@ -76,6 +77,7 @@ function previewHtml(
     <script>
       window.exileOverlay = {
         onUpdate(handler) { window.__paint = handler; },
+        onFade() {},
         painted() {},
       };
     </script>

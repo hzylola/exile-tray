@@ -60,7 +60,7 @@ import { expeditionWorthDrawing } from "../core/expeditionDraw.js";
 import { formatCurrentShot, formatLastScan, formatStateShotError, StateShotBuffer } from "../core/stateShot.js";
 import { DebugRecorder } from "../core/debugRecord.js";
 import { DrawnScan, expeditionDrawn, logbookDrawn, ritualDrawn, sameDrawnResult } from "../core/scanDraw.js";
-import { RitualScanResult } from "../core/recognition/altars/scan.js";
+import { altarsDebugEnabled, formatAltarsDebugLines, RitualItem, RitualScanResult } from "../core/recognition/altars/scan.js";
 import { cacheRitualIcons } from "../core/recognition/altars/iconCache.js";
 import { ScanSessionGate, workerMessageMatches } from "../core/scanSession.js";
 import { migrateLoadedSettings, sanitizeSettings, userAgent, AppSettings } from "../core/settings.js";
@@ -132,6 +132,7 @@ let lastScanPicture: Buffer | null = null;
 let pendingAutoCapture: { kind: "expedition" | "altars" | "logbook"; path: string; capture: { x: number; y: number; width: number; height: number; path: string; title: string; dpiScale?: number } } | null = null;
 let clickDismiss: ClickDismissState = { ignoreHeld: false };
 let dismissPollBusy = false;
+let pendingRerollClick: { x: number; y: number } | null = null;
 let settings: AppSettings;
 let prices: PriceSnapshot | null = null;
 let priceError: string | null = null;
@@ -777,10 +778,10 @@ async function handleHotkey(source: "expedition" | "altars" | "shared" | "auto" 
         if (settings.debugShot && source === "auto" && pendingAutoCapture) {
           pendingShotFrame = await readFile(pendingAutoCapture.path);
         }
-        if (settings.debugShot && pendingShotFrame) {
+        if ((settings.debugShot && pendingShotFrame) || debugRecorder.active) {
           stateShots.push({
             at: new Date().toISOString(),
-            frame: pendingShotFrame,
+            frame: pendingShotFrame ?? Buffer.alloc(0),
             route: decision.kind,
             reason: decision.reason,
             changeDistance: lastChangeDistance,
@@ -825,6 +826,7 @@ async function handleHotkey(source: "expedition" | "altars" | "shared" | "auto" 
       scanLive = false;
       hotkeyActive = false;
       hotkeyCaptureUsed = false;
+      drainQueuedAltarsReroll();
     }
   }
 }
@@ -1680,6 +1682,7 @@ async function runConfirmedTarget(check: CheapCheck, info: WatchInfo, started: n
   await handleHotkey("auto");
   autoWatch = endAutoCapture(autoWatch);
   pendingAutoCapture = null;
+  drainQueuedAltarsReroll();
   if (kind === "altars" && !autoScanFound) {
     await recoverFailedAltars(title, check, info, started);
   } else if (kind === "logbook" && !autoScanFound) {
@@ -2066,6 +2069,9 @@ function noteShotResult(scan: { rows?: Array<{ name?: string; cleaned?: string; 
     recommendation: recommended?.priceText ?? null,
     decision,
     overlayVisible: Boolean(overlay?.visible()),
+    altarsDebug: altarsDebugEnabled(settings.debugShot, debugRecorder.active) && Array.isArray((scan as { items?: RitualItem[] }).items)
+      ? formatAltarsDebugLines((scan as { items: RitualItem[] }).items)
+      : [],
     badges: (scan.badges ?? []).flatMap((badge) => badge.anchor ? [{
       anchor: badge.anchor,
       priceText: badge.priceText,
@@ -2216,8 +2222,9 @@ function startEscapePoll(): void {
           noteDebugCheck("escape", watchState.lastKind, lastChangeDistance, "hide", { hideReason: "escape" });
           return;
         }
-        if (watchState.showing && watchState.lastKind === "altars") {
+        if ((watchState.showing && watchState.lastKind === "altars") || (scanLive && watchState.lastKind === "altars")) {
           const focused = (adapter?.snapshot().foregroundTitle ?? "") === "Path of Exile 2";
+          const scanning = scanLive && watchState.lastKind === "altars";
           const noted = noteAltarsPress(autoWatch, {
             left: keys.left,
             leftPressed: keys.leftPressed,
@@ -2225,10 +2232,12 @@ function startEscapePoll(): void {
             y: keys.y,
             focused,
             now: Date.now(),
-          }, calibration.altars?.grid ?? null, lastGameWindow ?? { x: 0, y: 0 });
+          }, calibration.altars?.grid ?? null, lastGameWindow ?? { x: 0, y: 0 }, scanning);
           autoWatch = noted.state;
           if (noted.reroll) void noteAltarsClick(keys.x, keys.y);
+          else if (scanning && noted.state.rerollQueued) pendingRerollClick = { x: keys.x, y: keys.y };
         }
+        if (overlay?.altarsHoverActive()) overlay.noteAltarsCursor(keys.x, keys.y);
         const next = noteOverlayClick(clickDismiss, keys.left);
         clickDismiss = next.state;
         if (next.hide) {
@@ -2244,7 +2253,7 @@ function startEscapePoll(): void {
       .finally(() => {
         dismissPollBusy = false;
       });
-  }, watchState.lastKind === "altars" ? 25 : 80);
+  }, overlay?.altarsHoverActive() || watchState.lastKind === "altars" ? 40 : 80);
 }
 
 async function readDismissKeys(script: string): Promise<{ escape: boolean; left: boolean; leftPressed: boolean; x: number; y: number }> {
@@ -2256,6 +2265,14 @@ async function readDismissKeys(script: string): Promise<{ escape: boolean; left:
     }
   }
   return { escape: await escapeIsDown(script), left: false, leftPressed: false, x: 0, y: 0 };
+}
+
+function drainQueuedAltarsReroll(): void {
+  if (!autoWatch.rerollQueued || !pendingRerollClick || scanLive) return;
+  const click = pendingRerollClick;
+  pendingRerollClick = null;
+  autoWatch = { ...autoWatch, rerollQueued: false, rerollBusy: true };
+  void noteAltarsClick(click.x, click.y);
 }
 
 async function noteAltarsClick(screenX: number, screenY: number): Promise<void> {
@@ -2649,6 +2666,7 @@ function makePluginHost(pluginId: string, setTray: (items: TrayMenuItem[]) => vo
         overlay?.ensureAboveGame(true);
         overlay?.reassertTopmost();
         overlay?.show(capture, priced, autoOverlay ? 0 : settings.overlayTimeoutSeconds);
+        if (ritualScan) startEscapePoll();
         lastDrawBlockMs = overlay?.lastDrawBlockMs ?? 0;
         lastDrawn = drawn;
         lastDrawnCapture = { x: capture.x, y: capture.y, width: capture.width, height: capture.height };
@@ -2707,6 +2725,9 @@ function makePluginHost(pluginId: string, setTray: (items: TrayMenuItem[]) => vo
           const scan = await ritualInWorker(imagePath, priceLines as PriceLine[], settings.displayCurrency, session);
           if (!scanSessions.isCurrent(session)) throw new Error("The previous reward scan was abandoned.");
           logEvent(`ritual scan ${scan.found ? "found" : "missed"} ${scan.items.length} rewards in ${scan.elapsedMs} ms`);
+          if (altarsDebugEnabled(settings.debugShot, debugRecorder.active)) {
+            for (const line of formatAltarsDebugLines(scan.items ?? [])) logEvent(line);
+          }
           removeCaptureFile(imagePath);
           return scan;
         } catch (error) {

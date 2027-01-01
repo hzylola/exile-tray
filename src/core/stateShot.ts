@@ -24,6 +24,7 @@ export interface TriggeredScan {
   badges: ShotBadge[];
   imageWidth: number;
   imageHeight: number;
+  altarsDebug?: string[];
 }
 
 export interface CheckedFrame {
@@ -120,6 +121,7 @@ export function formatLastScan(scan: TriggeredScan, version: string): string {
     `scanMs: ${scan.timings.scanMs ?? scan.timings.totalMs ?? "none"}`,
     `changeDistance: ${scan.changeDistance == null ? "none" : scan.changeDistance.toFixed(3)}`,
     `rows: ${scan.rows.join(" | ") || "none"}`,
+    ...(scan.altarsDebug?.length ? scan.altarsDebug : []),
     `recommendation: ${scan.recommendation ?? "none"}`,
     `decision: ${scan.decision}`,
     `overlayVisible: ${scan.overlayVisible ? "yes" : "no"}`,

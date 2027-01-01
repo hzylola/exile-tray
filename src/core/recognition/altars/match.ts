@@ -81,6 +81,8 @@ export function matchIcon(
   const fineCrop = describeCrop(crop, slotWidth, slotHeight, FINE);
   const pool = prepared.get(icons)?.get(`${slotWidth}x${slotHeight}`)?.icons ?? [];
   const redGround = ground[0] > ground[2] * 1.25 && ground[0] > ground[1] * 1.2;
+  // Tint separates look-alikes only while the cell still has colour.
+  // A deferred or washed-out crop is drawn gray, so hue is ignored.
   const grayMatch = appearance.gray || redGround;
   // Rank on the icon silhouette. Correlating the whole cell lets the dark
   // background outrank the item, which dropped Omen of Gambling off the shortlist.
@@ -134,6 +136,15 @@ export function disambiguateMatch(
     ranked,
     appearance: match.appearance,
   };
+}
+
+/** Same slot and nearly the same drawing, such as two omen tints. */
+export function iconsLookAlike(left: CachedIcon, right: CachedIcon): boolean {
+  if (left === right) return false;
+  const leftName = left.lines[0]?.name ?? "";
+  const rightName = right.lines[0]?.name ?? "";
+  if (!leftName || !rightName || leftName === rightName) return false;
+  return referenceSimilarity(left, right) >= 0.88;
 }
 
 export function referenceSimilarity(left: CachedIcon, right: CachedIcon): number {

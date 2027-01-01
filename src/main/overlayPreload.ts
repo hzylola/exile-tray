@@ -7,4 +7,7 @@ contextBridge.exposeInMainWorld("exileOverlay", {
   painted: (paintId: unknown) => {
     ipcRenderer.send("overlay:painted", paintId);
   },
+  onFade: (callback: (payload: unknown) => void) => {
+    ipcRenderer.on("overlay:fade", (_event, payload) => callback(payload));
+  },
 });

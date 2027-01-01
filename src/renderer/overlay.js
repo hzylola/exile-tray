@@ -1,4 +1,18 @@
 const layer = document.getElementById("layer");
+let fadedBadge = null;
+
+function applyBadgeFade(index) {
+  fadedBadge = typeof index === "number" ? index : null;
+  const badges = layer.querySelectorAll("[data-badge-index]");
+  for (const node of badges) {
+    const mine = fadedBadge != null && Number(node.getAttribute("data-badge-index")) === fadedBadge;
+    node.style.opacity = mine ? "0.3" : "1";
+  }
+}
+
+window.exileOverlay.onFade((payload) => {
+  applyBadgeFade(payload && typeof payload.index === "number" ? payload.index : null);
+});
 
 window.exileOverlay.onUpdate((payload) => {
   if (payload && payload.keepBadges) {
@@ -31,6 +45,8 @@ window.exileOverlay.onUpdate((payload) => {
     return;
   }
   layer.innerHTML = "";
+  // A fade can arrive before this paint. Keep it so a still cursor still hides the badge.
+  if (!payload || payload.clear || payload.scanning) fadedBadge = null;
   if (payload && !payload.clear) {
     if (payload.scanning) {
       const pill = document.createElement("div");
@@ -45,12 +61,14 @@ window.exileOverlay.onUpdate((payload) => {
       layer.appendChild(pill);
     }
     const drawn = [];
-    for (const badge of payload.badges || []) {
+    for (const [index, badge] of (payload.badges || []).entries()) {
       const node = renderBadge(badge);
+      node.setAttribute("data-badge-index", String(index));
       layer.appendChild(node);
       drawn.push({ node, badge });
     }
     separateBottomBadges(drawn);
+    applyBadgeFade(fadedBadge);
   }
   const paintId = payload && payload.paintId;
   requestAnimationFrame(() => {
@@ -114,8 +132,19 @@ function renderBadge(badge) {
   const tier = badge.tier && badge.tier !== "plain" ? ` tier-${badge.tier}` : "";
   const pending = badge.placeholder ? " placeholder" : "";
   const size = sizePx === 13 ? "" : ` size-${sizePx}`;
-  node.className = `badge${tier}${pending}${size}${badge.recommended ? " recommended" : ""}${badge.rumour ? " rumour" : ""}`;
-  node.textContent = badge.placeholder ? "…" : badge.priceText;
+  const lookalike = Boolean(badge.lookalikeUncertain) && !badge.placeholder;
+  node.className = `badge${tier}${pending}${size}${badge.recommended ? " recommended" : ""}${badge.rumour ? " rumour" : ""}${lookalike ? " uncertain-c" : ""}`;
+  if (lookalike) {
+    const chip = document.createElement("span");
+    chip.className = "uncertain-chip-c";
+    chip.textContent = "?";
+    node.appendChild(chip);
+    const price = document.createElement("span");
+    price.textContent = badge.priceText;
+    node.appendChild(price);
+  } else {
+    node.textContent = badge.placeholder ? "…" : badge.priceText;
+  }
   if (badge.recommended) {
     const star = document.createElement("span");
     star.className = "star";
